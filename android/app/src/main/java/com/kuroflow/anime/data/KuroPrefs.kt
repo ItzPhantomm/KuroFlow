@@ -63,10 +63,20 @@ class KuroPrefs(context: Context) {
         get() = sp.getString("hianime_api_base_url", "") ?: ""
         set(v) = sp.edit().putString("hianime_api_base_url", v.trim().trimEnd('/')).apply()
 
-    /** Provider preference: "auto" | "jinx" | "hianime". */
+    /** Optional Consumet API base URL for additional fallback. */
+    var consumetApiBaseUrl: String
+        get() = sp.getString("consumet_api_base_url", "") ?: ""
+        set(v) = sp.edit().putString("consumet_api_base_url", v.trim().trimEnd('/')).apply()
+
+    /** Provider preference: "auto" | "jinx" | "allanime" | "hianime" | "consumet". */
     var preferredProvider: String
         get() = sp.getString("preferred_provider", "auto") ?: "auto"
         set(v) = sp.edit().putString("preferred_provider", v).apply()
+
+    /** Caption text size scale: 0.85f (Small) | 1.0f (Normal) | 1.25f (Large). */
+    var captionSizeScale: Float
+        get() = sp.getFloat("caption_size_scale", 1.0f)
+        set(v) = sp.edit().putFloat("caption_size_scale", v).apply()
 
     companion object {
         const val DEFAULT_API_URL = "https://kuroflow-api.vercel.app"

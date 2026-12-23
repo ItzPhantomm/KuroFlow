@@ -9,6 +9,7 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 
 data class ProviderPing(
     val ok: Boolean,
@@ -16,18 +17,24 @@ data class ProviderPing(
     val latencyMs: Long,
 )
 
+private data class TimedEntry<T>(val value: T, val expiresAtMs: Long) {
+    fun isFresh(): Boolean = System.currentTimeMillis() < expiresAtMs
+}
+
 /**
- * Unified KuroFlow multi-provider data layer:
- * - AniList GraphQL catalogue & search (parsed in Rust `libcore_ffi.so`, Kotlin fallback)
- * - Ani.Zip cross-DB episode metadata (real titles, thumbnails, overviews, air dates)
- * - Built-in Levenshtein fuzzy matcher (JustalK/ANIME-API pattern) picking the exact season/title
- * - Primary built-in stream engine: KuroFlow Jinx API (`kuroflow-api.vercel.app`) -> verified 1080p HLS + captions + inline skip times
- * - Secondary built-in adapter: `ryanwtf7/hianime-api` (`/api/v2/hianime/...`)
+ * Fast, multi-API KuroFlow engine with in-memory TTL caches & Levenshtein matching:
+ * 1. KuroFlow Built-in (Jinx API on Vercel — verified live 1080p HLS + captions + inline skip)
+ * 2. AllAnime GraphQL (`api.allanime.day/api` — zero-setup direct HLS/MP4 resolver)
+ * 3. HiAnime API (`ryanwtf7/hianime-api` `/api/v2/hianime/...` — optional instance URL)
+ * 4. Consumet Meta API (`/meta/anilist/watch/...` — optional instance URL)
  */
 class AnimeRepository(
     private val db: KuroDatabase,
     private val prefs: KuroPrefs,
 ) {
+    private val episodeCache = ConcurrentHashMap<Long, TimedEntry<List<EpisodeInfo>>>()
+    private val skipCache = ConcurrentHashMap<String, TimedEntry<List<SkipInterval>>>()
+    private val streamCache = ConcurrentHashMap<String, TimedEntry<PlaybackRequest>>()
 
     suspend fun fetchTrending(pageSize: Int = 24): List<AnimeItem> = withContext(Dispatchers.IO) {
         val query = """
@@ -106,6 +113,8 @@ class AnimeRepository(
         }
 
     suspend fun fetchEpisodes(anime: AnimeItem): List<EpisodeInfo> = withContext(Dispatchers.IO) {
+        episodeCache[anime.id]?.takeIf { it.isFresh() }?.let { return@withContext it.value }
+
         val fallbackCount = anime.displayEpisodeCount.coerceIn(1, 100)
         val fallback = (1..fallbackCount).map { ep ->
             EpisodeInfo(
@@ -116,7 +125,7 @@ class AnimeRepository(
                 airDate = null,
             )
         }
-        runCatching {
+        val fetched = runCatching {
             val raw = getString("https://api.ani.zip/mappings?anilist_id=${anime.id}")
             val root = JSONObject(raw)
             val epsObj = root.optJSONObject("episodes") ?: return@runCatching fallback
@@ -143,14 +152,20 @@ class AnimeRepository(
             }
             if (list.isEmpty()) fallback else list.sortedBy { it.number }
         }.getOrDefault(fallback)
+
+        episodeCache[anime.id] = TimedEntry(fetched, System.currentTimeMillis() + 10 * 60_000L)
+        fetched
     }
 
     suspend fun fetchAniSkip(malId: Long?, episodeNumber: Int): List<SkipInterval> =
         withContext(Dispatchers.IO) {
             if (malId == null) return@withContext emptyList()
+            val cacheKey = "$malId:$episodeNumber"
+            skipCache[cacheKey]?.takeIf { it.isFresh() }?.let { return@withContext it.value }
+
             val url =
                 "https://api.aniskip.com/v2/skip-times/$malId/$episodeNumber?types[]=op&types[]=ed&types[]=recap&episodeLength=0"
-            runCatching {
+            val result = runCatching {
                 val raw = getString(url)
                 val rustJson = NativeCore.parseAniSkipJson(raw)
                 if (rustJson != null) {
@@ -167,6 +182,9 @@ class AnimeRepository(
                     parseAniSkipFallback(raw)
                 }
             }.getOrDefault(emptyList())
+
+            skipCache[cacheKey] = TimedEntry(result, System.currentTimeMillis() + 15 * 60_000L)
+            result
         }
 
     suspend fun pingProvider(): ProviderPing = withContext(Dispatchers.IO) {
@@ -182,30 +200,47 @@ class AnimeRepository(
     }
 
     /**
-     * Multi-provider built-in stream resolution:
-     * Respects `preferredProvider` ("auto" | "jinx" | "hianime") and falls back seamlessly.
+     * Multi-API waterfall with TTL stream cache & automatic fallback.
      */
     suspend fun resolveStreamMultiProvider(
         anime: AnimeItem,
         episode: EpisodeInfo,
         audioMode: AudioMode,
         startPosMs: Long = 0L,
+        providerOverride: String? = null,
     ): PlaybackRequest? = withContext(Dispatchers.IO) {
-        val mode = prefs.preferredProvider
-        val order = when (mode) {
-            "hianime" -> listOf("hianime", "jinx")
-            "jinx" -> listOf("jinx", "hianime")
-            else -> listOf("jinx", "hianime")
+        val mode = providerOverride ?: prefs.preferredProvider
+        val cacheKey = "${anime.id}:${episode.number}:${audioMode.key}:$mode"
+        if (providerOverride == null) {
+            streamCache[cacheKey]?.takeIf { it.isFresh() }?.let { cached ->
+                return@withContext cached.value.copy(startPositionMs = startPosMs)
+            }
         }
+
+        val all = listOf("jinx", "allanime", "hianime", "consumet")
+        val order = if (mode == "auto") all else listOf(mode) + all.filterNot { it == mode }
+
         for (provider in order) {
             val result = when (provider) {
                 "jinx" -> resolveViaJinx(anime, episode, audioMode, startPosMs)
+                "allanime" -> resolveViaAllAnime(anime, episode, audioMode, startPosMs)
                 "hianime" -> resolveViaHiAnime(anime, episode, audioMode, startPosMs)
+                "consumet" -> resolveViaConsumet(anime, episode, audioMode, startPosMs)
                 else -> null
             }
-            if (result != null) return@withContext result
+            if (result != null) {
+                streamCache[cacheKey] = TimedEntry(result, System.currentTimeMillis() + 4 * 60_000L)
+                return@withContext result
+            }
         }
         null
+    }
+
+    /** Quietly warms the next episode in the cache while watching. */
+    suspend fun prefetchNextEpisode(anime: AnimeItem, nextEpisode: EpisodeInfo, audioMode: AudioMode) {
+        withContext(Dispatchers.IO) {
+            runCatching { resolveStreamMultiProvider(anime, nextEpisode, audioMode, 0L) }
+        }
     }
 
     private fun resolveViaJinx(
@@ -221,18 +256,7 @@ class AnimeRepository(
         val results = searchRoot.optJSONObject("data")?.optJSONArray("results") ?: return@runCatching null
         if (results.length() == 0) return@runCatching null
 
-        // Levenshtein fuzzy matching (JustalK/ANIME-API pattern)
-        var bestIdx = 0
-        var bestDist = Int.MAX_VALUE
-        val targetNorm = normalizeTitle(anime.title)
-        for (i in 0 until results.length()) {
-            val candTitle = results.getJSONObject(i).optString("title")
-            val dist = levenshtein(targetNorm, normalizeTitle(candTitle))
-            if (dist < bestDist) {
-                bestDist = dist
-                bestIdx = i
-            }
-        }
+        val bestIdx = pickBestMatch(anime.title, results) { it.optString("title") }
         val slug = results.getJSONObject(bestIdx).optString("slug")
         if (slug.isBlank()) return@runCatching null
 
@@ -264,22 +288,8 @@ class AnimeRepository(
             }
         }
 
-        // Inline intro/outro skip markers directly from stream response
-        val skips = mutableListOf<SkipInterval>()
-        data.optJSONObject("skip")?.let { skipObj ->
-            skipObj.optJSONObject("intro")?.let { intro ->
-                val s = intro.optDouble("start", -1.0)
-                val e = intro.optDouble("end", -1.0)
-                if (s >= 0 && e > s) skips += SkipInterval("Opening", s, e)
-            }
-            skipObj.optJSONObject("outro")?.let { outro ->
-                val s = outro.optDouble("start", -1.0)
-                val e = outro.optDouble("end", -1.0)
-                if (s >= 0 && e > s) skips += SkipInterval("Ending", s, e)
-            }
-        }
-
-        val serverName = data.optJSONObject("server")?.optString("name")?.takeIf { it.isNotBlank() } ?: "KuroFlow Built-in"
+        val skips = parseSkipObject(data.optJSONObject("skip"))
+        val serverName = data.optJSONObject("server")?.optString("name")?.takeIf { it.isNotBlank() } ?: "KuroFlow API"
         PlaybackRequest(
             anime = anime,
             episodeNumber = episode.number,
@@ -294,8 +304,78 @@ class AnimeRepository(
     }.getOrNull()
 
     /**
-     * Built-in adapter for `ryanwtf7/hianime-api` (`/api/v2/hianime/...`).
+     * Built-in AllAnime GraphQL resolver (`https://api.allanime.day/api`).
      */
+    private fun resolveViaAllAnime(
+        anime: AnimeItem,
+        episode: EpisodeInfo,
+        audioMode: AudioMode,
+        startPosMs: Long,
+    ): PlaybackRequest? = runCatching {
+        val searchQuery = """
+            query(${"$"}search: SearchInput) {
+              shows(search: ${"$"}search, limit: 8, page: 1, countryOrigin: ALL) {
+                edges { _id name englishName }
+              }
+            }
+        """.trimIndent()
+        val searchBody = JSONObject()
+            .put("query", searchQuery)
+            .put("variables", JSONObject().put("search", JSONObject().put("query", anime.title)))
+            .toString()
+
+        val searchJson = JSONObject(postJson("https://api.allanime.day/api", searchBody, mapOf("Referer" to "https://allmanga.to/")))
+        val edges = searchJson.optJSONObject("data")?.optJSONObject("shows")?.optJSONArray("edges")
+            ?: return@runCatching null
+        if (edges.length() == 0) return@runCatching null
+
+        val bestIdx = pickBestMatch(anime.title, edges) {
+            it.optString("englishName").ifBlank { it.optString("name") }
+        }
+        val showId = edges.getJSONObject(bestIdx).optString("_id")
+        if (showId.isBlank()) return@runCatching null
+
+        val epQuery = """
+            query (${"$"}showId: String!, ${"$"}translationType: VaildTranslationTypeEnumType!, ${"$"}episodeString: String!) {
+              episode(showId: ${"$"}showId, translationType: ${"$"}translationType, episodeString: ${"$"}episodeString) {
+                sourceUrls
+              }
+            }
+        """.trimIndent()
+        val epBody = JSONObject()
+            .put("query", epQuery)
+            .put(
+                "variables",
+                JSONObject()
+                    .put("showId", showId)
+                    .put("translationType", audioMode.key)
+                    .put("episodeString", episode.number.toString()),
+            )
+            .toString()
+
+        val epJson = JSONObject(postJson("https://api.allanime.day/api", epBody, mapOf("Referer" to "https://allmanga.to/")))
+        val urls = epJson.optJSONObject("data")?.optJSONObject("episode")?.optJSONArray("sourceUrls")
+            ?: return@runCatching null
+
+        for (i in 0 until urls.length()) {
+            val s = urls.getJSONObject(i)
+            val rawUrl = s.optString("sourceUrl")
+            if (rawUrl.startsWith("http") && (rawUrl.contains(".m3u8") || rawUrl.contains(".mp4"))) {
+                return@runCatching PlaybackRequest(
+                    anime = anime,
+                    episodeNumber = episode.number,
+                    episodeTitle = episode.title,
+                    streamUrl = rawUrl,
+                    audioMode = audioMode,
+                    startPositionMs = startPosMs,
+                    sourceName = "${audioMode.label} · AllAnime",
+                    referer = "https://allmanga.to/",
+                )
+            }
+        }
+        null
+    }.getOrNull()
+
     private fun resolveViaHiAnime(
         anime: AnimeItem,
         episode: EpisodeInfo,
@@ -310,17 +390,8 @@ class AnimeRepository(
         val animes = searchJson.optJSONObject("data")?.optJSONArray("animes") ?: return@runCatching null
         if (animes.length() == 0) return@runCatching null
 
-        var bestId = animes.getJSONObject(0).optString("id")
-        var bestDist = Int.MAX_VALUE
-        val targetNorm = normalizeTitle(anime.title)
-        for (i in 0 until animes.length()) {
-            val a = animes.getJSONObject(i)
-            val dist = levenshtein(targetNorm, normalizeTitle(a.optString("name")))
-            if (dist < bestDist) {
-                bestDist = dist
-                bestId = a.optString("id")
-            }
-        }
+        val bestIdx = pickBestMatch(anime.title, animes) { it.optString("name") }
+        val bestId = animes.getJSONObject(bestIdx).optString("id")
         if (bestId.isBlank()) return@runCatching null
 
         val epsJson = JSONObject(getString("$base/api/v2/hianime/anime/$bestId/episodes"))
@@ -339,9 +410,7 @@ class AnimeRepository(
             getString("$base/api/v2/hianime/episode/sources?animeEpisodeId=${URLEncoder.encode(epId, "UTF-8")}&server=hd-1&category=${audioMode.key}")
         )
         val data = srcJson.optJSONObject("data") ?: return@runCatching null
-        val sources = data.optJSONArray("sources") ?: return@runCatching null
-        if (sources.length() == 0) return@runCatching null
-        val hlsUrl = sources.getJSONObject(0).optString("url")
+        val hlsUrl = data.optJSONArray("sources")?.optJSONObject(0)?.optString("url") ?: return@runCatching null
         if (hlsUrl.isBlank()) return@runCatching null
 
         val captions = mutableListOf<CaptionTrack>()
@@ -359,16 +428,6 @@ class AnimeRepository(
             }
         }
 
-        val skips = mutableListOf<SkipInterval>()
-        data.optJSONObject("intro")?.let { i ->
-            val s = i.optDouble("start", -1.0); val e = i.optDouble("end", -1.0)
-            if (s >= 0 && e > s) skips += SkipInterval("Opening", s, e)
-        }
-        data.optJSONObject("outro")?.let { o ->
-            val s = o.optDouble("start", -1.0); val e = o.optDouble("end", -1.0)
-            if (s >= 0 && e > s) skips += SkipInterval("Ending", s, e)
-        }
-
         PlaybackRequest(
             anime = anime,
             episodeNumber = episode.number,
@@ -376,10 +435,63 @@ class AnimeRepository(
             streamUrl = hlsUrl,
             audioMode = audioMode,
             captions = captions,
-            skipIntervals = skips,
+            skipIntervals = parseSkipObject(data),
             startPositionMs = startPosMs,
             sourceName = "${audioMode.label} · HiAnime HD-1",
             referer = data.optJSONObject("headers")?.optString("Referer")?.takeIf { it.isNotBlank() },
+        )
+    }.getOrNull()
+
+    private fun resolveViaConsumet(
+        anime: AnimeItem,
+        episode: EpisodeInfo,
+        audioMode: AudioMode,
+        startPosMs: Long,
+    ): PlaybackRequest? = runCatching {
+        val base = prefs.consumetApiBaseUrl
+        if (base.isBlank()) return@runCatching null
+
+        val endpoint = "$base/meta/anilist/watch/${anime.id}-${episode.number}?category=${audioMode.key}"
+        val root = JSONObject(getString(endpoint))
+        val sources = root.optJSONArray("sources") ?: return@runCatching null
+        if (sources.length() == 0) return@runCatching null
+
+        var bestUrl = sources.getJSONObject(0).optString("url")
+        for (i in 0 until sources.length()) {
+            val s = sources.getJSONObject(i)
+            val q = s.optString("quality")
+            if (q.contains("1080") || q.contains("auto") || q.contains("default")) {
+                val u = s.optString("url")
+                if (u.isNotBlank()) { bestUrl = u; break }
+            }
+        }
+        if (bestUrl.isBlank()) return@runCatching null
+
+        val captions = mutableListOf<CaptionTrack>()
+        root.optJSONArray("subtitles")?.let { subs ->
+            for (i in 0 until subs.length()) {
+                val s = subs.getJSONObject(i)
+                val u = s.optString("url")
+                if (u.isNotBlank()) {
+                    captions += CaptionTrack(
+                        label = s.optString("lang", "English"),
+                        url = u,
+                        language = s.optString("lang", "en").take(2).lowercase(),
+                    )
+                }
+            }
+        }
+
+        PlaybackRequest(
+            anime = anime,
+            episodeNumber = episode.number,
+            episodeTitle = episode.title,
+            streamUrl = bestUrl,
+            audioMode = audioMode,
+            captions = captions,
+            startPositionMs = startPosMs,
+            sourceName = "${audioMode.label} · Consumet",
+            referer = root.optJSONObject("headers")?.optString("Referer")?.takeIf { it.isNotBlank() },
         )
     }.getOrNull()
 
@@ -391,12 +503,47 @@ class AnimeRepository(
     fun isSaved(animeId: Long): Boolean = db.isSaved(animeId)
     fun toggleSaved(anime: AnimeItem): Boolean = db.toggleSaved(anime)
     fun getSavedAnime(): List<AnimeItem> = db.getSavedAnime()
-    fun clearCache() = db.clearCache()
+    fun clearCache() {
+        episodeCache.clear()
+        skipCache.clear()
+        streamCache.clear()
+        db.clearCache()
+    }
+
+    private fun parseSkipObject(skipObj: JSONObject?): List<SkipInterval> {
+        if (skipObj == null) return emptyList()
+        val skips = mutableListOf<SkipInterval>()
+        skipObj.optJSONObject("intro")?.let { intro ->
+            val s = intro.optDouble("start", -1.0)
+            val e = intro.optDouble("end", -1.0)
+            if (s >= 0 && e > s) skips += SkipInterval("Opening", s, e)
+        }
+        skipObj.optJSONObject("outro")?.let { outro ->
+            val s = outro.optDouble("start", -1.0)
+            val e = outro.optDouble("end", -1.0)
+            if (s >= 0 && e > s) skips += SkipInterval("Ending", s, e)
+        }
+        return skips
+    }
+
+    private fun pickBestMatch(target: String, arr: JSONArray, titleOf: (JSONObject) -> String): Int {
+        val targetNorm = normalizeTitle(target)
+        var bestIdx = 0
+        var bestDist = Int.MAX_VALUE
+        for (i in 0 until arr.length()) {
+            val cand = titleOf(arr.getJSONObject(i))
+            val dist = levenshtein(targetNorm, normalizeTitle(cand))
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
 
     private fun normalizeTitle(s: String): String =
         s.lowercase().replace(Regex("[^a-z0-9]"), "")
 
-    /** Classic Levenshtein distance for best-match title selection across providers. */
     private fun levenshtein(a: String, b: String): Int {
         if (a == b) return 0
         if (a.isEmpty()) return b.length
@@ -506,15 +653,16 @@ class AnimeRepository(
         }
     }
 
-    private fun postJson(urlStr: String, body: String): String {
+    private fun postJson(urlStr: String, body: String, extraHeaders: Map<String, String> = emptyMap()): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 9000
-            readTimeout = 12000
+            connectTimeout = 6000
+            readTimeout = 9000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "KuroFlow/0.5 (Android; Complexity Ecosystem)")
+            setRequestProperty("User-Agent", "KuroFlow/0.6 (Android; Complexity Ecosystem)")
+            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         try {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
@@ -528,10 +676,10 @@ class AnimeRepository(
     private fun getString(urlStr: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 9000
-            readTimeout = 15000
+            connectTimeout = 6000
+            readTimeout = 9000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "KuroFlow/0.5 (Android; Complexity Ecosystem)")
+            setRequestProperty("User-Agent", "KuroFlow/0.6 (Android; Complexity Ecosystem)")
         }
         try {
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

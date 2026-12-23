@@ -42,7 +42,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +69,8 @@ fun LibraryScreen(
     onResumeHistory: (WatchRecord) -> Unit,
     onRemoveDownload: (DownloadItem) -> Unit,
 ) {
+    var filter by remember { mutableStateOf("saved") }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 120.dp),
@@ -75,102 +79,122 @@ fun LibraryScreen(
         item {
             Text("Library", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         }
-        if (downloads.isNotEmpty()) {
-            item {
-                Text("Downloads queue (${downloads.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "saved" to "Saved (${saved.size})",
+                    "history" to "History (${history.size})",
+                    "downloads" to "Downloads (${downloads.size})",
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = filter == key,
+                        onClick = { filter = key },
+                        label = { Text(label) },
+                    )
+                }
             }
-            itemsIndexed(downloads, key = { _, d -> "dl-${d.animeId}-${d.episodeNumber}" }) { _, dl ->
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        }
+        if (filter == "downloads") {
+            if (downloads.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Tap the download icon next to any episode to queue it here.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(20.dp),
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(downloads, key = { _, d -> "dl-${d.animeId}-${d.episodeNumber}" }) { _, dl ->
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(dl.animeTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Ep ${dl.episodeNumber} · ${dl.episodeTitle} · ${dl.state}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(onClick = { onRemoveDownload(dl) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove download")
+                                }
+                            }
+                            LinearProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            }
+        } else if (filter == "saved") {
+            if (saved.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Bookmark any anime from its Detail screen to keep it here offline.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(20.dp),
+                        )
+                    }
+                }
+            } else {
+                itemsIndexed(saved, key = { _, a -> "saved-${a.id}" }) { idx, anime ->
+                    StaggeredEntrance(index = idx) {
+                        AnimeListRow(anime = anime, onClick = { onSelectAnime(anime) })
+                    }
+                }
+            }
+        } else {
+            if (history.isEmpty()) {
+                item {
+                    Text(
+                        text = "Episodes you play appear here automatically.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                itemsIndexed(history, key = { _, r -> "hist-${r.animeId}" }) { _, r ->
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onResumeHistory(r) },
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.padding(16.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(dl.animeTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                                Text(r.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                                 Text(
-                                    "Ep ${dl.episodeNumber} · ${dl.episodeTitle} · ${dl.state}",
+                                    "Episode ${r.episodeNumber} · ${(r.progress * 100).toInt()}% watched",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            IconButton(onClick = { onRemoveDownload(dl) }) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove download")
-                            }
+                            Text("Resume", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         }
-                        LinearProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            }
-        }
-        item {
-            Text("Saved anime", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        }
-        if (saved.isEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "Bookmark any anime from its Detail screen to keep it here offline.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(20.dp),
-                    )
-                }
-            }
-        } else {
-            itemsIndexed(saved, key = { _, a -> "saved-${a.id}" }) { idx, anime ->
-                StaggeredEntrance(index = idx) {
-                    AnimeListRow(anime = anime, onClick = { onSelectAnime(anime) })
-                }
-            }
-        }
-        item {
-            Text(
-                text = "Watch history",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-        if (history.isEmpty()) {
-            item {
-                Text(
-                    text = "Episodes you play appear here automatically.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            itemsIndexed(history, key = { _, r -> "hist-${r.animeId}" }) { _, r ->
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { onResumeHistory(r) },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(r.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                            Text(
-                                "Episode ${r.episodeNumber} · ${(r.progress * 100).toInt()}% watched",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Text("Resume", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
@@ -192,6 +216,7 @@ fun SettingsScreen(
     preferredProvider: String,
     sourceApiBaseUrl: String,
     hianimeApiBaseUrl: String,
+    consumetApiBaseUrl: String,
     providerStatusText: String,
     updateStatusText: String,
     onChangeThemeMode: (String) -> Unit,
@@ -206,6 +231,7 @@ fun SettingsScreen(
     onChangePreferredProvider: (String) -> Unit,
     onChangeSourceApiBaseUrl: (String) -> Unit,
     onChangeHianimeApiBaseUrl: (String) -> Unit,
+    onChangeConsumetApiBaseUrl: (String) -> Unit,
     onPingProvider: () -> Unit,
     onCheckUpdate: () -> Unit,
     onClearCache: () -> Unit,
@@ -403,8 +429,8 @@ fun SettingsScreen(
                         Text("Built-in Source Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         TextButton(onClick = onPingProvider) { Text("Test ping") }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("auto" to "Auto", "jinx" to "KuroFlow API", "hianime" to "HiAnime API").forEach { (key, label) ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("auto" to "Auto", "jinx" to "KuroFlow", "allanime" to "AllAnime", "hianime" to "HiAnime").forEach { (key, label) ->
                             FilterChip(
                                 selected = preferredProvider == key,
                                 onClick = { onChangePreferredProvider(key) },
@@ -433,6 +459,13 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    OutlinedTextField(
+                        value = consumetApiBaseUrl,
+                        onValueChange = onChangeConsumetApiBaseUrl,
+                        label = { Text("Fallback Consumet API URL (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -452,7 +485,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("App Updates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            updateStatusText.ifBlank { "v0.5.0 · GitHub Releases" },
+                            updateStatusText.ifBlank { "v0.6.0 · GitHub Releases" },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
