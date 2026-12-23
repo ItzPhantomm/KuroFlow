@@ -90,6 +90,7 @@ import com.kuroflow.anime.data.WatchRecord
 import com.kuroflow.anime.ui.components.AppreciationDialog
 import com.kuroflow.anime.ui.components.BootOverlay
 import com.kuroflow.anime.ui.components.LoadingArrowIndicator
+import com.kuroflow.anime.ui.components.UpdateDialog
 import com.kuroflow.anime.ui.components.springClickable
 import com.kuroflow.anime.ui.screens.DetailScreen
 import com.kuroflow.anime.ui.screens.HomeScreen
@@ -101,6 +102,7 @@ import com.kuroflow.anime.ui.theme.KuroFlowTheme
 import com.kuroflow.anime.ui.theme.rememberAnimatedThemeBrush
 import com.kuroflow.anime.update.AppUpdater
 import com.kuroflow.anime.update.ReleaseInfo
+import com.kuroflow.anime.update.UpdateDownloadState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -154,6 +156,8 @@ private fun KuroFlowApp() {
     var providerStatusText by remember { mutableStateOf("") }
     var updateStatusText by remember { mutableStateOf("") }
     var pendingUpdate by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var pendingIsNewer by remember { mutableStateOf(false) }
+    var updateDownloadState by remember { mutableStateOf(UpdateDownloadState()) }
 
     var trending by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
     var history by remember { mutableStateOf<List<WatchRecord>>(emptyList()) }
@@ -239,7 +243,13 @@ private fun KuroFlowApp() {
 
     LaunchedEffect(Unit) {
         refreshHome()
-        pendingUpdate = AppUpdater.fetchLatest("1.1.3", onlyIfNewer = true)
+        AppUpdater.fetchLatestRelease("1.2.0", onlyIfNewer = true).onSuccess { rel ->
+            if (rel != null) {
+                pendingIsNewer = true
+                updateDownloadState = UpdateDownloadState()
+                pendingUpdate = rel
+            }
+        }
     }
 
     LaunchedEffect(showBoot) {
@@ -436,13 +446,21 @@ private fun KuroFlowApp() {
                                 onCheckUpdate = {
                                     updateStatusText = "Checking GitHub Releases..."
                                     scope.launch {
-                                        val rel = AppUpdater.fetchLatest("1.1.3", onlyIfNewer = true)
-                                        if (rel != null) {
-                                            pendingUpdate = rel
-                                            updateStatusText = "Update available: ${rel.tagName}"
-                                        } else {
-                                            updateStatusText = "Up to date (v1.1.3)"
-                                        }
+                                        AppUpdater.fetchLatestRelease("1.2.0", onlyIfNewer = false)
+                                            .onSuccess { rel ->
+                                                if (rel != null) {
+                                                    val newer = AppUpdater.isNewerVersion(rel.versionName, "1.2.0")
+                                                    pendingIsNewer = newer
+                                                    updateDownloadState = UpdateDownloadState()
+                                                    pendingUpdate = rel
+                                                    updateStatusText = if (newer) "Update available: ${rel.tagName}" else "Up to date (v1.2.0)"
+                                                } else {
+                                                    updateStatusText = "Up to date (v1.2.0)"
+                                                }
+                                            }
+                                            .onFailure { err ->
+                                                updateStatusText = err.message ?: "Update check failed"
+                                            }
                                     }
                                 },
                                 onClearCache = {
@@ -789,22 +807,33 @@ private fun KuroFlowApp() {
                 )
             }
 
-            // Update available dialog
+            // LazyFlow 1:1 Update & Changelog Viewer Dialog with in-app APK install
             pendingUpdate?.let { rel ->
-                AlertDialog(
-                    onDismissRequest = { pendingUpdate = null },
-                    title = { Text("Update available · ${rel.tagName}") },
-                    text = { Text(rel.body.ifBlank { "A newer version of KuroFlow is available on GitHub Releases." }) },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                UpdateDialog(
+                    currentVersion = "1.2.0",
+                    release = rel,
+                    isUpdateAvailable = pendingIsNewer,
+                    downloadState = updateDownloadState,
+                    onUpdateNow = {
+                        scope.launch {
+                            AppUpdater.downloadAndInstallApk(context.applicationContext, rel) { state ->
+                                updateDownloadState = state
                             }
-                            pendingUpdate = null
-                        }) { Text("Download") }
+                        }
                     },
-                    dismissButton = {
-                        TextButton(onClick = { pendingUpdate = null }) { Text("Later") }
+                    onViewOnGitHub = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    },
+                    onDismiss = {
+                        if (!updateDownloadState.downloading) {
+                            pendingUpdate = null
+                            updateDownloadState = UpdateDownloadState()
+                        }
                     },
                 )
             }
