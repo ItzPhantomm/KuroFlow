@@ -84,6 +84,15 @@ fun HomeScreen(
     val reducedMotion = rememberReducedMotion()
     val historyById = remember(history) { history.associateBy { it.animeId } }
     val catalogById = remember(items) { items.associateBy { it.id } }
+    val heroItems = remember(recommendations, items) {
+        if (recommendations.isNotEmpty()) recommendations.take(5)
+        else items.take(5).map { RecommendedAnime(it, it.score ?: 80, "Featured") }
+    }
+    val railRecs = remember(recommendations, heroItems) {
+        val heroIds = heroItems.map { it.anime.id }.toSet()
+        val fresh = recommendations.filterNot { it.anime.id in heroIds }
+        (if (fresh.size >= 4) fresh else recommendations).take(10)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -181,10 +190,6 @@ fun HomeScreen(
             }
         } else {
             // 1. Compact Hero / Featured Recommendation Carousel
-            val heroItems = remember(recommendations, items) {
-                if (recommendations.isNotEmpty()) recommendations.take(5)
-                else items.take(5).map { RecommendedAnime(it, it.score ?: 80, "Featured") }
-            }
             if (heroItems.isNotEmpty()) {
                 item(key = "hero-carousel") {
                     StaggeredEntrance(index = 0) {
@@ -278,11 +283,6 @@ fun HomeScreen(
             }
 
             // 3. Personalized Recommended Rail (distinct items when possible)
-            val railRecs = remember(recommendations, heroItems) {
-                val heroIds = heroItems.map { it.anime.id }.toSet()
-                val fresh = recommendations.filterNot { it.anime.id in heroIds }
-                (if (fresh.size >= 4) fresh else recommendations).take(10)
-            }
             if (railRecs.isNotEmpty()) {
                 item(key = "recommended-rail") {
                     StaggeredEntrance(index = 2) {
