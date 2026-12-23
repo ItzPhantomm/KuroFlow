@@ -9,6 +9,7 @@ import android.net.Uri
 import android.util.Rational
 import android.view.ViewGroup
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,6 +20,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,32 +45,42 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -86,10 +99,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -101,22 +117,27 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.kuroflow.anime.data.AudioMode
 import com.kuroflow.anime.data.EpisodeInfo
 import com.kuroflow.anime.data.PlaybackRequest
 import com.kuroflow.anime.data.SkipInterval
 import com.kuroflow.anime.ui.components.LoadingArrowIndicator
 import kotlinx.coroutines.delay
+import java.io.File
 
 private val SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 private val RESIZE_MODES = listOf(
@@ -180,13 +201,18 @@ fun PlayerScreen(
     }
 
     val trackSelector = remember { DefaultTrackSelector(context) }
+    var retryToken by remember { mutableIntStateOf(0) }
 
-    val exoPlayer = remember(request.streamUrl, request.captions) {
+    val exoPlayer = remember(request.streamUrl, request.captions, retryToken) {
         val httpFactory = DefaultHttpDataSource.Factory().apply {
             setAllowCrossProtocolRedirects(true)
-            setUserAgent("KuroFlow/0.6 (Android; Complexity Ecosystem)")
+            setConnectTimeoutMs(15_000)
+            setReadTimeoutMs(20_000)
+            setUserAgent("KuroFlow/1.0 (Android; Complexity Ecosystem)")
             request.referer?.let { setDefaultRequestProperties(mapOf("Referer" to it)) }
         }
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+
         val subtitleConfigs = request.captions.map { cap ->
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(cap.url))
                 .setMimeType(cap.mimeType)
@@ -195,17 +221,26 @@ fun PlayerScreen(
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
         }
-        val mediaItem = MediaItem.Builder()
-            .setUri(request.streamUrl)
+
+        val isLocalFile = request.streamUrl.startsWith("/")
+        val mediaUri = if (isLocalFile) Uri.fromFile(File(request.streamUrl)) else Uri.parse(request.streamUrl)
+        val isHls = request.streamUrl.contains(".m3u8", ignoreCase = true) ||
+            request.streamUrl.contains("/api/proxy", ignoreCase = true) ||
+            request.streamUrl.contains("mpegurl", ignoreCase = true)
+
+        val mediaItemBuilder = MediaItem.Builder()
+            .setUri(mediaUri)
             .setSubtitleConfigurations(subtitleConfigs)
-            .build()
+        if (isHls) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
 
         ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
-                setMediaItem(mediaItem)
+                setMediaItem(mediaItemBuilder.build())
                 if (request.startPositionMs > 0L) seekTo(request.startPositionMs)
                 playWhenReady = true
                 prepare()
@@ -213,10 +248,12 @@ fun PlayerScreen(
     }
 
     var isPlaying by remember { mutableStateOf(true) }
-    var isBuffering by remember { mutableStateOf(true) }
+    var isBuffering by remember(request.streamUrl, retryToken) { mutableStateOf(true) }
+    var playerError by remember(request.streamUrl, retryToken) { mutableStateOf<String?>(null) }
     var controlsVisible by remember { mutableStateOf(true) }
     var isLocked by remember { mutableStateOf(false) }
     var showSettingsPanel by remember { mutableStateOf(false) }
+    var settingsPage by remember { mutableStateOf("main") }
     var showEpisodesPanel by remember { mutableStateOf(false) }
 
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -239,6 +276,20 @@ fun PlayerScreen(
         skipIntervals.firstOrNull { it.contains(sec) }
     }
 
+    // Skip button auto-dismiss after 5 seconds so distractions don't linger
+    var skipPillVisible by remember { mutableStateOf(false) }
+    var skipRevealToken by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(activeSkip?.startSec, autoSkip, skipRevealToken) {
+        if (activeSkip != null && !autoSkip) {
+            skipPillVisible = true
+            delay(5000)
+            skipPillVisible = false
+        } else {
+            skipPillVisible = false
+        }
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -246,10 +297,19 @@ fun PlayerScreen(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
+                isBuffering = playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE
+                if (playbackState == Player.STATE_READY) {
+                    isBuffering = false
+                    playerError = null
+                }
                 if (playbackState == Player.STATE_ENDED && autoNext && hasNextEpisode) {
                     onNextEpisode()
                 }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                playerError = error.localizedMessage?.take(120) ?: "Playback error (${error.errorCodeName})"
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -330,14 +390,22 @@ fun PlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(isLocked, isInPip) {
+            .pointerInput(isLocked, isInPip, activeSkip?.startSec) {
                 if (isInPip) return@pointerInput
                 detectTapGestures(
                     onTap = {
                         when {
-                            showSettingsPanel -> showSettingsPanel = false
+                            showSettingsPanel -> {
+                                showSettingsPanel = false
+                                settingsPage = "main"
+                            }
                             showEpisodesPanel -> showEpisodesPanel = false
-                            else -> controlsVisible = !controlsVisible
+                            else -> {
+                                controlsVisible = !controlsVisible
+                                if (activeSkip != null && !autoSkip) {
+                                    skipRevealToken++
+                                }
+                            }
                         }
                     },
                     onDoubleTap = { offset ->
@@ -390,6 +458,7 @@ fun PlayerScreen(
                 }
             },
             update = { view ->
+                view.player = exoPlayer
                 view.resizeMode = RESIZE_MODES[resizeIndex].first
                 view.subtitleView?.setFractionalTextSize(0.0533f * captionSizeScale)
             },
@@ -398,12 +467,70 @@ fun PlayerScreen(
 
         // Buffering animated rotating arrow loader
         AnimatedVisibility(
-            visible = isBuffering && !isInPip,
+            visible = isBuffering && playerError == null && !isInPip,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center),
         ) {
             LoadingArrowIndicator(sizeDp = 54.dp, color = Color.White)
+        }
+
+        // Clean in-player error recovery overlay (never a frozen black screen)
+        AnimatedVisibility(
+            visible = playerError != null && !isInPip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xEC181820),
+                modifier = Modifier.padding(horizontal = 32.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = Color(0xFFFF8A80),
+                        modifier = Modifier.size(36.dp),
+                    )
+                    Text(
+                        text = "Couldn't play stream",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = playerError.orEmpty(),
+                        color = Color.White.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                playerError = null
+                                isBuffering = true
+                                retryToken++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF111111)),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                        val otherMode = if (request.audioMode == AudioMode.SUB) AudioMode.DUB else AudioMode.SUB
+                        OutlinedButton(onClick = { onSwitchAudioMode(otherMode) }) {
+                            Text("Try ${otherMode.label}", color = Color.White)
+                        }
+                    }
+                }
+            }
         }
 
         // Clean PiP hides all overlays automatically
@@ -486,7 +613,7 @@ fun PlayerScreen(
 
             // Ultra-clean Google TV style controls overlay
             AnimatedVisibility(
-                visible = controlsVisible && !showSettingsPanel && !showEpisodesPanel,
+                visible = controlsVisible && !showSettingsPanel && !showEpisodesPanel && playerError == null,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
@@ -561,7 +688,10 @@ fun PlayerScreen(
                             ) {
                                 Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White)
                             }
-                            IconButton(onClick = { showSettingsPanel = true }) {
+                            IconButton(onClick = {
+                                settingsPage = "main"
+                                showSettingsPanel = true
+                            }) {
                                 Icon(Icons.Rounded.Settings, contentDescription = "Player settings", tint = Color.White)
                             }
                         }
@@ -652,7 +782,7 @@ fun PlayerScreen(
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(onClick = { showEpisodesPanel = true }) {
-                                        Icon(Icons.Rounded.PlaylistPlay, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, null, tint = Color.White, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Episodes", color = Color.White, style = MaterialTheme.typography.labelSmall)
                                     }
@@ -666,20 +796,24 @@ fun PlayerScreen(
                 }
             }
 
-            // AniSkip floating pill
+            // AniSkip floating pill — animated entrance + 5s auto-dismiss (tap screen to bring back)
             AnimatedVisibility(
-                visible = activeSkip != null && !autoSkip && !isLocked && !showSettingsPanel && !showEpisodesPanel,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut(),
+                visible = skipPillVisible && activeSkip != null && !autoSkip && !isLocked && !showSettingsPanel && !showEpisodesPanel,
+                enter = slideInVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
+                exit = slideOutHorizontally { it / 2 } + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 24.dp, bottom = 84.dp),
             ) {
                 activeSkip?.let { skip ->
                     Button(
-                        onClick = { exoPlayer.seekTo((skip.endSec * 1000.0).toLong()) },
+                        onClick = {
+                            skipPillVisible = false
+                            exoPlayer.seekTo((skip.endSec * 1000.0).toLong())
+                        },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF111111)),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
                     ) {
                         Text(skip.pillLabel, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.width(4.dp))
@@ -688,7 +822,7 @@ fun PlayerScreen(
                 }
             }
 
-            // Unified Settings Side Panel (Quality, Audio Sub/Dub, Captions, Size, Speed, Aspect, Toggles)
+            // Rich, icon-driven Settings Side Panel with animated sub-pages (YouTube / Google TV style)
             AnimatedVisibility(
                 visible = showSettingsPanel,
                 enter = slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
@@ -697,159 +831,199 @@ fun PlayerScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),
-                    color = Color(0xF015151B),
+                    color = Color(0xF215151B),
                     modifier = Modifier
                         .width(340.dp)
                         .fillMaxHeight(),
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                    AnimatedContent(
+                        targetState = settingsPage,
+                        transitionSpec = {
+                            val forward = targetState != "main"
+                            (slideInHorizontally { if (forward) it / 3 else -it / 3 } + fadeIn())
+                                .togetherWith(slideOutHorizontally { if (forward) -it / 3 else it / 3 } + fadeOut())
+                        },
+                        label = "player-settings-subpage",
+                    ) { page ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text("Playback Settings", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            IconButton(onClick = { showSettingsPanel = false }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
-                            }
-                        }
-
-                        PanelSectionLabel("Audio (Sub / Dub)")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AudioMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = request.audioMode == mode,
-                                    onClick = {
-                                        showSettingsPanel = false
-                                        if (mode != request.audioMode) onSwitchAudioMode(mode)
-                                    },
-                                    label = { Text(mode.label) },
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                        PanelSectionLabel("Video Quality ($selectedQuality)")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = selectedQuality == "Auto",
-                                onClick = {
-                                    selectedQuality = "Auto"
-                                    trackSelector.parameters = trackSelector.buildUponParameters()
-                                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
-                                },
-                                label = { Text("Auto") },
-                            )
-                            videoTracks.take(3).forEach { opt ->
-                                FilterChip(
-                                    selected = selectedQuality == opt.label,
-                                    onClick = {
-                                        selectedQuality = opt.label
-                                        opt.group?.let { g ->
-                                            trackSelector.parameters = trackSelector.buildUponParameters()
-                                                .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, opt.trackIndex))
-                                                .build()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (page != "main") {
+                                        IconButton(onClick = { settingsPage = "main" }) {
+                                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
                                         }
-                                    },
-                                    label = { Text(opt.label) },
-                                )
+                                    }
+                                    Text(
+                                        text = when (page) {
+                                            "quality" -> "Video Quality"
+                                            "audio" -> "Audio Track"
+                                            "captions" -> "Captions"
+                                            "caption_size" -> "Caption Size"
+                                            "speed" -> "Playback Speed"
+                                            "aspect" -> "Aspect Ratio"
+                                            else -> "Playback Settings"
+                                        },
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                IconButton(onClick = {
+                                    showSettingsPanel = false
+                                    settingsPage = "main"
+                                }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
+                                }
                             }
-                        }
 
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                        PanelSectionLabel("Captions ($selectedCaption)")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = selectedCaption == "Off",
-                                onClick = {
-                                    selectedCaption = "Off"
-                                    trackSelector.parameters = trackSelector.buildUponParameters()
-                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
-                                },
-                                label = { Text("Off") },
-                            )
-                            captionTracks.take(3).forEach { opt ->
-                                FilterChip(
-                                    selected = selectedCaption == opt.label,
-                                    onClick = {
-                                        selectedCaption = opt.label
-                                        opt.group?.let { g ->
-                                            trackSelector.parameters = trackSelector.buildUponParameters()
-                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                                .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, opt.trackIndex))
-                                                .build()
+                            when (page) {
+                                "main" -> {
+                                    SettingsMenuRow(Icons.Rounded.HighQuality, "Quality", selectedQuality) { settingsPage = "quality" }
+                                    SettingsMenuRow(Icons.Rounded.GraphicEq, "Audio", request.audioMode.label) { settingsPage = "audio" }
+                                    SettingsMenuRow(Icons.Rounded.ClosedCaption, "Captions", selectedCaption) { settingsPage = "captions" }
+                                    SettingsMenuRow(
+                                        Icons.Rounded.Subtitles,
+                                        "Caption size",
+                                        CAPTION_SIZES.firstOrNull { kotlin.math.abs(it.first - captionSizeScale) < 0.05f }?.second ?: "Normal",
+                                    ) { settingsPage = "caption_size" }
+                                    SettingsMenuRow(Icons.Rounded.Speed, "Playback speed", "${SPEEDS[speedIndex]}x") { settingsPage = "speed" }
+                                    SettingsMenuRow(Icons.Rounded.AspectRatio, "Aspect ratio", RESIZE_MODES[resizeIndex].second) { settingsPage = "aspect" }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                        color = Color.White.copy(alpha = 0.1f),
+                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("Auto-Skip OP/ED", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = autoSkip, onCheckedChange = onToggleAutoSkip)
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("Auto-Next Episode", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                                        Switch(checked = autoNext, onCheckedChange = onToggleAutoNext)
+                                    }
+                                }
+
+                                "quality" -> {
+                                    SettingsOptionRow("Auto", selectedQuality == "Auto") {
+                                        selectedQuality = "Auto"
+                                        trackSelector.parameters = trackSelector.buildUponParameters()
+                                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+                                        settingsPage = "main"
+                                    }
+                                    videoTracks.forEach { opt ->
+                                        SettingsOptionRow(opt.label, selectedQuality == opt.label) {
+                                            selectedQuality = opt.label
+                                            opt.group?.let { g ->
+                                                trackSelector.parameters = trackSelector.buildUponParameters()
+                                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, opt.trackIndex))
+                                                    .build()
+                                            }
+                                            settingsPage = "main"
                                         }
-                                    },
-                                    label = { Text(opt.label.take(10)) },
-                                )
-                            }
-                        }
-                        PanelSectionLabel("Caption Size")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CAPTION_SIZES.forEach { (scale, label) ->
-                                FilterChip(
-                                    selected = kotlin.math.abs(captionSizeScale - scale) < 0.05f,
-                                    onClick = { onChangeCaptionSize(scale) },
-                                    label = { Text(label) },
-                                )
-                            }
-                        }
+                                    }
+                                    if (videoTracks.isEmpty()) {
+                                        Text(
+                                            "Adaptive quality tracks will appear once the stream loads.",
+                                            color = Color.White.copy(alpha = 0.55f),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.padding(12.dp),
+                                        )
+                                    }
+                                }
 
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                        PanelSectionLabel("Speed (${SPEEDS[speedIndex]}x)")
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
-                                val idx = SPEEDS.indexOf(spd).coerceAtLeast(0)
-                                FilterChip(
-                                    selected = speedIndex == idx,
-                                    onClick = {
-                                        speedIndex = idx
-                                        exoPlayer.setPlaybackSpeed(spd)
-                                    },
-                                    label = { Text("${spd}x") },
-                                )
-                            }
-                        }
+                                "audio" -> {
+                                    AudioMode.entries.forEach { mode ->
+                                        SettingsOptionRow(
+                                            label = if (mode == AudioMode.SUB) "Japanese (Sub)" else "English (Dub)",
+                                            selected = request.audioMode == mode,
+                                        ) {
+                                            showSettingsPanel = false
+                                            settingsPage = "main"
+                                            if (mode != request.audioMode) onSwitchAudioMode(mode)
+                                        }
+                                    }
+                                }
 
-                        PanelSectionLabel("Aspect Ratio")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RESIZE_MODES.forEachIndexed { idx, (_, label) ->
-                                FilterChip(
-                                    selected = resizeIndex == idx,
-                                    onClick = { resizeIndex = idx },
-                                    label = { Text(label) },
-                                )
-                            }
-                        }
+                                "captions" -> {
+                                    SettingsOptionRow("Off", selectedCaption == "Off") {
+                                        selectedCaption = "Off"
+                                        trackSelector.parameters = trackSelector.buildUponParameters()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                                        settingsPage = "main"
+                                    }
+                                    captionTracks.forEach { opt ->
+                                        SettingsOptionRow(opt.label, selectedCaption == opt.label) {
+                                            selectedCaption = opt.label
+                                            opt.group?.let { g ->
+                                                trackSelector.parameters = trackSelector.buildUponParameters()
+                                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, opt.trackIndex))
+                                                    .build()
+                                            }
+                                            settingsPage = "main"
+                                        }
+                                    }
+                                }
 
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Auto-Skip OP/ED", color = Color.White, style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = autoSkip, onCheckedChange = onToggleAutoSkip)
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Auto-Next Episode", color = Color.White, style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = autoNext, onCheckedChange = onToggleAutoNext)
+                                "caption_size" -> {
+                                    CAPTION_SIZES.forEach { (scale, label) ->
+                                        SettingsOptionRow(label, kotlin.math.abs(captionSizeScale - scale) < 0.05f) {
+                                            onChangeCaptionSize(scale)
+                                            settingsPage = "main"
+                                        }
+                                    }
+                                }
+
+                                "speed" -> {
+                                    SPEEDS.forEachIndexed { idx, spd ->
+                                        SettingsOptionRow(if (spd == 1.0f) "Normal (1.0x)" else "${spd}x", speedIndex == idx) {
+                                            speedIndex = idx
+                                            exoPlayer.setPlaybackSpeed(spd)
+                                            settingsPage = "main"
+                                        }
+                                    }
+                                }
+
+                                "aspect" -> {
+                                    RESIZE_MODES.forEachIndexed { idx, (_, label) ->
+                                        SettingsOptionRow(label, resizeIndex == idx) {
+                                            resizeIndex = idx
+                                            settingsPage = "main"
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Quick Episode Queue Drawer
+            // Up Next / Episodes Drawer with real episode thumbnails
             AnimatedVisibility(
                 visible = showEpisodesPanel,
                 enter = slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
@@ -858,9 +1032,9 @@ fun PlayerScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp),
-                    color = Color(0xF015151B),
+                    color = Color(0xF215151B),
                     modifier = Modifier
-                        .width(320.dp)
+                        .width(350.dp)
                         .fillMaxHeight(),
                 ) {
                     Column(modifier = Modifier.fillMaxSize().padding(18.dp)) {
@@ -874,12 +1048,12 @@ fun PlayerScreen(
                                 Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
                             }
                         }
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(episodes, key = { it.number }) { ep ->
                                 val isCurrent = ep.number == request.episodeNumber
                                 Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
                                     else Color.White.copy(alpha = 0.06f),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -888,14 +1062,58 @@ fun PlayerScreen(
                                             if (!isCurrent) onSelectEpisode(ep)
                                         },
                                 ) {
-                                    Text(
-                                        text = "Ep ${ep.number} · ${ep.title}",
-                                        color = if (isCurrent) Color.White else Color.White.copy(alpha = 0.85f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(14.dp),
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(96.dp)
+                                                .height(54.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.White.copy(alpha = 0.08f)),
+                                        ) {
+                                            AsyncImage(
+                                                model = ep.thumbnailUrl ?: request.anime.coverUrl,
+                                                contentDescription = ep.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color.Black.copy(alpha = 0.72f),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(4.dp),
+                                            ) {
+                                                Text(
+                                                    text = "EP ${ep.number}",
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = ep.title,
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (isCurrent) {
+                                                Text(
+                                                    text = "Now playing",
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -907,13 +1125,64 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun PanelSectionLabel(text: String) {
-    Text(
-        text = text,
-        color = Color.White.copy(alpha = 0.65f),
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.Medium,
-    )
+private fun SettingsMenuRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(22.dp))
+            Text(label, color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(value, color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.45f), modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsOptionRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = label,
+                color = if (selected) Color.White else Color.White.copy(alpha = 0.82f),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
 }
 
 private fun formatMs(ms: Long): String {

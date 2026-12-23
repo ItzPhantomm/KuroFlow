@@ -93,7 +93,18 @@ data class DownloadItem(
     val episodeNumber: Int,
     val episodeTitle: String,
     val progress: Float,
-    val state: String, // "Queued", "Paused", "Ready"
+    val state: String, // "Resolving" | "Downloading" | "Completed" | "Failed"
+    val localPath: String? = null,
+    val errorMessage: String? = null,
+)
+
+@Immutable
+data class CustomEndpoint(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val type: String = "jinx", // "jinx" | "hianime" | "consumet"
+    val enabled: Boolean = true,
 )
 
 @Immutable

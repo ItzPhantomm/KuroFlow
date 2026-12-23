@@ -21,16 +21,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -52,13 +59,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kuroflow.anime.core.NativeCore
 import com.kuroflow.anime.data.AnimeItem
+import com.kuroflow.anime.data.CustomEndpoint
 import com.kuroflow.anime.data.DownloadItem
 import com.kuroflow.anime.data.WatchRecord
 import com.kuroflow.anime.ui.components.StaggeredEntrance
 import com.kuroflow.anime.ui.components.ThemeMakerPanel
+import java.util.UUID
 
 @Composable
 fun LibraryScreen(
@@ -67,6 +77,7 @@ fun LibraryScreen(
     downloads: List<DownloadItem>,
     onSelectAnime: (AnimeItem) -> Unit,
     onResumeHistory: (WatchRecord) -> Unit,
+    onPlayDownload: (DownloadItem) -> Unit,
     onRemoveDownload: (DownloadItem) -> Unit,
 ) {
     var filter by remember { mutableStateOf("saved") }
@@ -103,7 +114,7 @@ fun LibraryScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "Tap the download icon next to any episode to queue it here.",
+                            text = "Tap the download icon next to any episode to save it for offline viewing.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(20.dp),
@@ -112,10 +123,14 @@ fun LibraryScreen(
                 }
             } else {
                 itemsIndexed(downloads, key = { _, d -> "dl-${d.animeId}-${d.episodeNumber}" }) { _, dl ->
+                    val isCompleted = dl.state == "Completed" && !dl.localPath.isNullOrBlank()
+                    val isFailed = dl.state == "Failed"
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(if (isCompleted) Modifier.clickable { onPlayDownload(dl) } else Modifier),
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
@@ -124,18 +139,53 @@ fun LibraryScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(dl.animeTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                                     Text(
-                                        "Ep ${dl.episodeNumber} · ${dl.episodeTitle} · ${dl.state}",
+                                        dl.animeTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = when {
+                                            isCompleted -> "Ep ${dl.episodeNumber} · ${dl.episodeTitle} · Ready offline"
+                                            isFailed -> "Ep ${dl.episodeNumber} · Failed${dl.errorMessage?.let { " · $it" } ?: ""}"
+                                            dl.state == "Downloading" -> "Ep ${dl.episodeNumber} · Downloading ${(dl.progress * 100).toInt()}%"
+                                            else -> "Ep ${dl.episodeNumber} · ${dl.state}..."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = when {
+                                            isCompleted -> MaterialTheme.colorScheme.primary
+                                            isFailed -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                IconButton(onClick = { onRemoveDownload(dl) }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove download")
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (isCompleted) {
+                                        IconButton(onClick = { onPlayDownload(dl) }) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play offline", tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                    IconButton(onClick = { onRemoveDownload(dl) }) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove download")
+                                    }
                                 }
                             }
-                            LinearProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
+                            if (!isCompleted && !isFailed) {
+                                if (dl.state == "Resolving") {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                } else {
+                                    LinearProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
+                                }
+                            } else if (isCompleted) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Icon(Icons.Rounded.OfflinePin, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                    Text("Tap to play offline", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
                         }
                     }
                 }
@@ -214,9 +264,7 @@ fun SettingsScreen(
     autoSkip: Boolean,
     autoNext: Boolean,
     preferredProvider: String,
-    sourceApiBaseUrl: String,
-    hianimeApiBaseUrl: String,
-    consumetApiBaseUrl: String,
+    customEndpoints: List<CustomEndpoint>,
     providerStatusText: String,
     updateStatusText: String,
     onChangeThemeMode: (String) -> Unit,
@@ -229,15 +277,18 @@ fun SettingsScreen(
     onToggleAutoSkip: (Boolean) -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
     onChangePreferredProvider: (String) -> Unit,
-    onChangeSourceApiBaseUrl: (String) -> Unit,
-    onChangeHianimeApiBaseUrl: (String) -> Unit,
-    onChangeConsumetApiBaseUrl: (String) -> Unit,
+    onAddEndpoint: (CustomEndpoint) -> Unit,
+    onUpdateEndpoint: (CustomEndpoint) -> Unit,
+    onDeleteEndpoint: (String) -> Unit,
     onPingProvider: () -> Unit,
     onCheckUpdate: () -> Unit,
     onClearCache: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val status = remember { NativeCore.engineStatusJson() }
+
+    var editingEndpoint by remember { mutableStateOf<CustomEndpoint?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -375,7 +426,7 @@ fun SettingsScreen(
             }
         }
 
-        // Full Theme Maker (ported 1:1 from LazyFlow)
+        // Full Theme Maker (Sanzo Wada curated palettes + HSV picker + animated gradients)
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -413,7 +464,7 @@ fun SettingsScreen(
             }
         }
 
-        // Multi-Provider Built-in Source Engine (Jinx + HiAnime API + Levenshtein matching)
+        // Clean Source Engine selector (never exposes built-in API URLs)
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -426,11 +477,18 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Built-in Source Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Streaming Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Built-in multi-source fallback enabled",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         TextButton(onClick = onPingProvider) { Text("Test ping") }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("auto" to "Auto", "jinx" to "KuroFlow", "allanime" to "AllAnime", "hianime" to "HiAnime").forEach { (key, label) ->
+                        listOf("auto" to "Auto", "builtin" to "Built-in", "allanime" to "AllAnime", "custom" to "Custom").forEach { (key, label) ->
                             FilterChip(
                                 selected = preferredProvider == key,
                                 onClick = { onChangePreferredProvider(key) },
@@ -445,27 +503,104 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    OutlinedTextField(
-                        value = sourceApiBaseUrl,
-                        onValueChange = onChangeSourceApiBaseUrl,
-                        label = { Text("Primary KuroFlow/Jinx API URL") },
-                        singleLine = true,
+                }
+            }
+        }
+
+        // Clean Custom Endpoints Shortlist (tap to edit/delete, + Add endpoint)
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = hianimeApiBaseUrl,
-                        onValueChange = onChangeHianimeApiBaseUrl,
-                        label = { Text("Fallback ryanwtf7/hianime-api URL (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = consumetApiBaseUrl,
-                        onValueChange = onChangeConsumetApiBaseUrl,
-                        label = { Text("Fallback Consumet API URL (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Custom Endpoints", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (customEndpoints.isEmpty()) "Add your own API servers (optional)"
+                                else "${customEndpoints.count { it.enabled }} active · Tap an item to edit",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(onClick = { showAddDialog = true }) {
+                            Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add")
+                        }
+                    }
+
+                    if (customEndpoints.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        customEndpoints.forEach { ep ->
+                            val hostLabel = remember(ep.baseUrl) {
+                                runCatching { Uri.parse(ep.baseUrl).host ?: ep.baseUrl }.getOrDefault(ep.baseUrl)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { editingEndpoint = ep },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                ep.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(99.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                            ) {
+                                                Text(
+                                                    ep.type.uppercase(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            hostLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "Edit",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Switch(
+                                        checked = ep.enabled,
+                                        onCheckedChange = { onUpdateEndpoint(ep.copy(enabled = it)) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -485,7 +620,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("App Updates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            updateStatusText.ifBlank { "v0.6.0 · GitHub Releases" },
+                            updateStatusText.ifBlank { "v1.0.0 · GitHub Releases" },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -558,4 +693,106 @@ fun SettingsScreen(
             }
         }
     }
+
+    if (showAddDialog) {
+        EndpointEditorDialog(
+            initial = null,
+            onDismiss = { showAddDialog = false },
+            onSave = { ep ->
+                onAddEndpoint(ep)
+                showAddDialog = false
+            },
+            onDelete = null,
+        )
+    }
+
+    editingEndpoint?.let { current ->
+        EndpointEditorDialog(
+            initial = current,
+            onDismiss = { editingEndpoint = null },
+            onSave = { updated ->
+                onUpdateEndpoint(updated)
+                editingEndpoint = null
+            },
+            onDelete = {
+                onDeleteEndpoint(current.id)
+                editingEndpoint = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun EndpointEditorDialog(
+    initial: CustomEndpoint?,
+    onDismiss: () -> Unit,
+    onSave: (CustomEndpoint) -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    var name by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
+    var url by remember(initial) { mutableStateOf(initial?.baseUrl.orEmpty()) }
+    var type by remember(initial) { mutableStateOf(initial?.type ?: "jinx") }
+
+    val canSave = name.isNotBlank() && url.trim().startsWith("http")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Add custom endpoint" else "Edit endpoint") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Label") },
+                    placeholder = { Text("My Backup Server") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("Base URL") },
+                    placeholder = { Text("https://example.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("Protocol", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("jinx" to "Jinx", "hianime" to "HiAnime", "consumet" to "Consumet").forEach { (key, label) ->
+                        FilterChip(
+                            selected = type == key,
+                            onClick = { type = key },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canSave,
+                onClick = {
+                    val saved = CustomEndpoint(
+                        id = initial?.id ?: UUID.randomUUID().toString(),
+                        name = name.trim(),
+                        baseUrl = url.trim().trimEnd('/'),
+                        type = type,
+                        enabled = initial?.enabled ?: true,
+                    )
+                    onSave(saved)
+                },
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            Row {
+                if (onDelete != null) {
+                    TextButton(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text("Delete") }
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
 }

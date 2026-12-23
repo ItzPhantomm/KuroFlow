@@ -78,7 +78,9 @@ import com.kuroflow.anime.data.AnimeItem
 import com.kuroflow.anime.data.AnimeRepository
 import com.kuroflow.anime.data.AudioMode
 import com.kuroflow.anime.data.CaptionTrack
+import com.kuroflow.anime.data.CustomEndpoint
 import com.kuroflow.anime.data.DownloadItem
+import com.kuroflow.anime.data.EpisodeDownloader
 import com.kuroflow.anime.data.EpisodeInfo
 import com.kuroflow.anime.data.KuroDatabase
 import com.kuroflow.anime.data.KuroPrefs
@@ -127,6 +129,7 @@ private fun KuroFlowApp() {
     val scope = rememberCoroutineScope()
     val prefs = remember { KuroPrefs(context.applicationContext) }
     val repository = remember { AnimeRepository(KuroDatabase(context.applicationContext), prefs) }
+    val downloader = remember { EpisodeDownloader(context.applicationContext) }
 
     var showBoot by remember { mutableStateOf(true) }
     var showAppreciation by remember { mutableStateOf(false) }
@@ -146,9 +149,7 @@ private fun KuroFlowApp() {
     var captionSizeScale by remember { mutableFloatStateOf(prefs.captionSizeScale) }
     var audioMode by remember { mutableStateOf(prefs.preferredAudio) }
     var preferredProvider by remember { mutableStateOf(prefs.preferredProvider) }
-    var sourceApiBaseUrl by remember { mutableStateOf(prefs.sourceApiBaseUrl) }
-    var hianimeApiBaseUrl by remember { mutableStateOf(prefs.hianimeApiBaseUrl) }
-    var consumetApiBaseUrl by remember { mutableStateOf(prefs.consumetApiBaseUrl) }
+    var customEndpoints by remember { mutableStateOf(prefs.customEndpoints) }
     var providerStatusText by remember { mutableStateOf("") }
     var updateStatusText by remember { mutableStateOf("") }
     var pendingUpdate by remember { mutableStateOf<ReleaseInfo?>(null) }
@@ -237,7 +238,7 @@ private fun KuroFlowApp() {
 
     LaunchedEffect(Unit) {
         refreshHome()
-        pendingUpdate = AppUpdater.fetchLatest("0.6.0", onlyIfNewer = true)
+        pendingUpdate = AppUpdater.fetchLatest("1.0.0", onlyIfNewer = true)
     }
 
     LaunchedEffect(showBoot) {
@@ -346,7 +347,40 @@ private fun KuroFlowApp() {
                                         resolveAndPlay(match, EpisodeInfo(rec.episodeNumber, "Episode ${rec.episodeNumber}", match.coverUrl, "", null), startMs = rec.positionMs)
                                     }
                                 },
+                                onPlayDownload = { dl ->
+                                    val path = dl.localPath ?: return@LibraryScreen
+                                    val match = trending.firstOrNull { it.id == dl.animeId }
+                                        ?: saved.firstOrNull { it.id == dl.animeId }
+                                        ?: AnimeItem(
+                                            id = dl.animeId,
+                                            malId = null,
+                                            title = dl.animeTitle,
+                                            titleNative = null,
+                                            description = "",
+                                            coverUrl = null,
+                                            bannerUrl = null,
+                                            seedColorArgb = 0xFF284163L,
+                                            episodesTotal = null,
+                                            nextAiringEpisode = null,
+                                            status = "FINISHED",
+                                            format = "TV",
+                                            score = null,
+                                            seasonYear = null,
+                                            genres = emptyList(),
+                                        )
+                                    miniPlayback = null
+                                    activeSkips = emptyList()
+                                    activePlayback = PlaybackRequest(
+                                        anime = match,
+                                        episodeNumber = dl.episodeNumber,
+                                        episodeTitle = dl.episodeTitle,
+                                        streamUrl = path,
+                                        audioMode = audioMode,
+                                        sourceName = "Offline Download",
+                                    )
+                                },
                                 onRemoveDownload = { dl ->
+                                    downloader.deleteLocal(dl.localPath)
                                     downloads = downloads.filterNot { it.animeId == dl.animeId && it.episodeNumber == dl.episodeNumber }
                                 },
                             )
@@ -362,9 +396,7 @@ private fun KuroFlowApp() {
                                 autoSkip = autoSkip,
                                 autoNext = autoNext,
                                 preferredProvider = preferredProvider,
-                                sourceApiBaseUrl = sourceApiBaseUrl,
-                                hianimeApiBaseUrl = hianimeApiBaseUrl,
-                                consumetApiBaseUrl = consumetApiBaseUrl,
+                                customEndpoints = customEndpoints,
                                 providerStatusText = providerStatusText,
                                 updateStatusText = updateStatusText,
                                 onChangeThemeMode = { themeMode = it; prefs.themeMode = it },
@@ -377,9 +409,21 @@ private fun KuroFlowApp() {
                                 onToggleAutoSkip = { autoSkip = it; prefs.autoSkip = it },
                                 onToggleAutoNext = { autoNext = it; prefs.autoNext = it },
                                 onChangePreferredProvider = { preferredProvider = it; prefs.preferredProvider = it },
-                                onChangeSourceApiBaseUrl = { sourceApiBaseUrl = it; prefs.sourceApiBaseUrl = it },
-                                onChangeHianimeApiBaseUrl = { hianimeApiBaseUrl = it; prefs.hianimeApiBaseUrl = it },
-                                onChangeConsumetApiBaseUrl = { consumetApiBaseUrl = it; prefs.consumetApiBaseUrl = it },
+                                onAddEndpoint = { ep ->
+                                    val next = customEndpoints + ep
+                                    customEndpoints = next
+                                    prefs.customEndpoints = next
+                                },
+                                onUpdateEndpoint = { updated ->
+                                    val next = customEndpoints.map { if (it.id == updated.id) updated else it }
+                                    customEndpoints = next
+                                    prefs.customEndpoints = next
+                                },
+                                onDeleteEndpoint = { id ->
+                                    val next = customEndpoints.filterNot { it.id == id }
+                                    customEndpoints = next
+                                    prefs.customEndpoints = next
+                                },
                                 onPingProvider = {
                                     providerStatusText = "Pinging..."
                                     scope.launch {
@@ -391,12 +435,12 @@ private fun KuroFlowApp() {
                                 onCheckUpdate = {
                                     updateStatusText = "Checking GitHub Releases..."
                                     scope.launch {
-                                        val rel = AppUpdater.fetchLatest("0.6.0", onlyIfNewer = true)
+                                        val rel = AppUpdater.fetchLatest("1.0.0", onlyIfNewer = true)
                                         if (rel != null) {
                                             pendingUpdate = rel
                                             updateStatusText = "Update available: ${rel.tagName}"
                                         } else {
-                                            updateStatusText = "Up to date (v0.6.0)"
+                                            updateStatusText = "Up to date (v1.0.0)"
                                         }
                                     }
                                 },
@@ -576,9 +620,60 @@ private fun KuroFlowApp() {
                                             episodeNumber = ep.number,
                                             episodeTitle = ep.title,
                                             progress = 0f,
-                                            state = "Queued",
+                                            state = "Resolving",
                                         )
-                                        Toast.makeText(context, "Queued Ep ${ep.number} for download", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "Downloading Ep ${ep.number}...", Toast.LENGTH_SHORT).show()
+                                        scope.launch {
+                                            val req = repository.resolveStreamMultiProvider(detail, ep, audioMode)
+                                            if (req == null) {
+                                                downloads = downloads.map { d ->
+                                                    if (d.animeId == detail.id && d.episodeNumber == ep.number) {
+                                                        d.copy(state = "Failed", errorMessage = "No stream found")
+                                                    } else d
+                                                }
+                                                Toast.makeText(context, "Download failed for Ep ${ep.number}", Toast.LENGTH_SHORT).show()
+                                                return@launch
+                                            }
+                                            downloads = downloads.map { d ->
+                                                if (d.animeId == detail.id && d.episodeNumber == ep.number) {
+                                                    d.copy(state = "Downloading", progress = 0.02f)
+                                                } else d
+                                            }
+                                            var lastReported = 0f
+                                            val result = downloader.download(
+                                                animeId = detail.id,
+                                                episodeNumber = ep.number,
+                                                streamUrl = req.streamUrl,
+                                                referer = req.referer,
+                                                onProgress = { pct ->
+                                                    if (pct - lastReported >= 0.03f || pct >= 1f) {
+                                                        lastReported = pct
+                                                        scope.launch(Dispatchers.Main) {
+                                                            downloads = downloads.map { d ->
+                                                                if (d.animeId == detail.id && d.episodeNumber == ep.number) {
+                                                                    d.copy(state = "Downloading", progress = pct)
+                                                                } else d
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                            result.onSuccess { localPath ->
+                                                downloads = downloads.map { d ->
+                                                    if (d.animeId == detail.id && d.episodeNumber == ep.number) {
+                                                        d.copy(state = "Completed", progress = 1f, localPath = localPath)
+                                                    } else d
+                                                }
+                                                Toast.makeText(context, "Saved Ep ${ep.number} offline", Toast.LENGTH_SHORT).show()
+                                            }.onFailure { err ->
+                                                downloads = downloads.map { d ->
+                                                    if (d.animeId == detail.id && d.episodeNumber == ep.number) {
+                                                        d.copy(state = "Failed", errorMessage = err.message?.take(60) ?: "Error")
+                                                    } else d
+                                                }
+                                                Toast.makeText(context, "Download failed: ${err.message?.take(40)}", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                     }
                                 },
                             )

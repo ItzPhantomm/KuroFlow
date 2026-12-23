@@ -61,11 +61,13 @@ private data class ThemePreset(
 )
 
 private val PRESETS = listOf(
-    ThemePreset("Iris", 0xFF5B4CE6L, 0xFF6DD5FAL, 0xFFC084FCL),
-    ThemePreset("Aurora", 0xFF34D399L, 0xFF38BDF8L, 0xFFA78BFAL),
-    ThemePreset("Sunset", 0xFFFB923CL, 0xFFF472B6L, 0xFFFACC15L),
-    ThemePreset("Crimson", 0xFFF87171L, 0xFFFBBF24L, 0xFFE879F9L),
-    ThemePreset("Ocean", 0xFF38BDF8L, 0xFF2DD4BFL, 0xFF818CF8L),
+    // Curated Sanzo Wada — A Dictionary of Color Combinations (Haishoku Sōkan)
+    ThemePreset("Aizome", 0xFF284163L, 0xFFE35D33L, 0xFFF2E3C9L),     // Deep Indigo · Vermilion · Pale Ivory
+    ThemePreset("Sakura", 0xFFE8A2B8L, 0xFF254368L, 0xFFF6EBD5L),     // Sakura Pink · Prussian Blue · Cream
+    ThemePreset("Koke", 0xFF4C6B4FL, 0xFFD96F32L, 0xFFE8DFC9L),       // Moss Green · Persimmon · Warm Sand
+    ThemePreset("Fuji", 0xFF7B6BA8L, 0xFF3E8E8CL, 0xFFEDE6F2L),       // Wisteria · Asagi Teal · Mist
+    ThemePreset("Matsu", 0xFF2F5246L, 0xFFD4A03EL, 0xFFC84B31L),      // Pine Green · Amber Gold · Lacquer
+    ThemePreset("Beni", 0xFF9E2A3BL, 0xFF7E9A84L, 0xFFE6DED2L),       // Crimson Lake · Sage · Warm Grey
 )
 
 /**

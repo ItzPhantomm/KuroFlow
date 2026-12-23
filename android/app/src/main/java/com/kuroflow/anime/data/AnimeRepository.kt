@@ -188,19 +188,20 @@ class AnimeRepository(
         }
 
     suspend fun pingProvider(): ProviderPing = withContext(Dispatchers.IO) {
-        val base = prefs.sourceApiBaseUrl.ifBlank { KuroPrefs.DEFAULT_API_URL }
+        val base = prefs.builtInApiBaseUrl
         val start = System.currentTimeMillis()
         runCatching {
             val raw = getString("$base/api/health")
             val ok = JSONObject(raw).optBoolean("ok", false)
-            ProviderPing(ok = ok, label = base.removePrefix("https://"), latencyMs = System.currentTimeMillis() - start)
+            ProviderPing(ok = ok, label = "Built-in Engine", latencyMs = System.currentTimeMillis() - start)
         }.getOrElse {
-            ProviderPing(ok = false, label = base.removePrefix("https://"), latencyMs = System.currentTimeMillis() - start)
+            ProviderPing(ok = false, label = "Built-in Engine", latencyMs = System.currentTimeMillis() - start)
         }
     }
 
     /**
      * Multi-API waterfall with TTL stream cache & automatic fallback.
+     * Custom user endpoints are never mixed with exposed built-in URLs.
      */
     suspend fun resolveStreamMultiProvider(
         anime: AnimeItem,
@@ -217,15 +218,28 @@ class AnimeRepository(
             }
         }
 
-        val all = listOf("jinx", "allanime", "hianime", "consumet")
-        val order = if (mode == "auto") all else listOf(mode) + all.filterNot { it == mode }
+        // First try enabled custom endpoints when user prefers "custom"
+        val customList = prefs.customEndpoints.filter { it.enabled && it.baseUrl.isNotBlank() }
+        if (mode == "custom") {
+            for (ep in customList) {
+                val res = resolveCustomEndpoint(ep, anime, episode, audioMode, startPosMs)
+                if (res != null) {
+                    streamCache[cacheKey] = TimedEntry(res, System.currentTimeMillis() + 4 * 60_000L)
+                    return@withContext res
+                }
+            }
+        }
+
+        val order = when (mode) {
+            "allanime" -> listOf("allanime", "builtin")
+            "builtin" -> listOf("builtin", "allanime")
+            else -> listOf("builtin", "allanime")
+        }
 
         for (provider in order) {
             val result = when (provider) {
-                "jinx" -> resolveViaJinx(anime, episode, audioMode, startPosMs)
+                "builtin" -> resolveViaJinx(prefs.builtInApiBaseUrl, "Built-in", anime, episode, audioMode, startPosMs)
                 "allanime" -> resolveViaAllAnime(anime, episode, audioMode, startPosMs)
-                "hianime" -> resolveViaHiAnime(anime, episode, audioMode, startPosMs)
-                "consumet" -> resolveViaConsumet(anime, episode, audioMode, startPosMs)
                 else -> null
             }
             if (result != null) {
@@ -233,7 +247,30 @@ class AnimeRepository(
                 return@withContext result
             }
         }
+
+        // Finally fall back to any enabled custom endpoints in auto mode
+        if (mode != "custom") {
+            for (ep in customList) {
+                val res = resolveCustomEndpoint(ep, anime, episode, audioMode, startPosMs)
+                if (res != null) {
+                    streamCache[cacheKey] = TimedEntry(res, System.currentTimeMillis() + 4 * 60_000L)
+                    return@withContext res
+                }
+            }
+        }
         null
+    }
+
+    private fun resolveCustomEndpoint(
+        ep: CustomEndpoint,
+        anime: AnimeItem,
+        episode: EpisodeInfo,
+        audioMode: AudioMode,
+        startPosMs: Long,
+    ): PlaybackRequest? = when (ep.type) {
+        "hianime" -> resolveViaHiAnime(ep.baseUrl, ep.name, anime, episode, audioMode, startPosMs)
+        "consumet" -> resolveViaConsumet(ep.baseUrl, ep.name, anime, episode, audioMode, startPosMs)
+        else -> resolveViaJinx(ep.baseUrl, ep.name, anime, episode, audioMode, startPosMs)
     }
 
     /** Quietly warms the next episode in the cache while watching. */
@@ -244,12 +281,13 @@ class AnimeRepository(
     }
 
     private fun resolveViaJinx(
+        base: String,
+        providerLabel: String,
         anime: AnimeItem,
         episode: EpisodeInfo,
         audioMode: AudioMode,
         startPosMs: Long,
     ): PlaybackRequest? = runCatching {
-        val base = prefs.sourceApiBaseUrl.ifBlank { KuroPrefs.DEFAULT_API_URL }
         val q = URLEncoder.encode(anime.title, "UTF-8")
         val searchRoot = JSONObject(getString("$base/api/search?q=$q"))
         if (!searchRoot.optBoolean("ok", false)) return@runCatching null
@@ -289,7 +327,7 @@ class AnimeRepository(
         }
 
         val skips = parseSkipObject(data.optJSONObject("skip"))
-        val serverName = data.optJSONObject("server")?.optString("name")?.takeIf { it.isNotBlank() } ?: "KuroFlow API"
+        val serverName = data.optJSONObject("server")?.optString("name")?.takeIf { it.isNotBlank() } ?: providerLabel
         PlaybackRequest(
             anime = anime,
             episodeNumber = episode.number,
@@ -377,12 +415,13 @@ class AnimeRepository(
     }.getOrNull()
 
     private fun resolveViaHiAnime(
+        base: String,
+        providerLabel: String,
         anime: AnimeItem,
         episode: EpisodeInfo,
         audioMode: AudioMode,
         startPosMs: Long,
     ): PlaybackRequest? = runCatching {
-        val base = prefs.hianimeApiBaseUrl
         if (base.isBlank()) return@runCatching null
 
         val q = URLEncoder.encode(anime.title, "UTF-8")
@@ -437,18 +476,19 @@ class AnimeRepository(
             captions = captions,
             skipIntervals = parseSkipObject(data),
             startPositionMs = startPosMs,
-            sourceName = "${audioMode.label} · HiAnime HD-1",
+            sourceName = "${audioMode.label} · $providerLabel",
             referer = data.optJSONObject("headers")?.optString("Referer")?.takeIf { it.isNotBlank() },
         )
     }.getOrNull()
 
     private fun resolveViaConsumet(
+        base: String,
+        providerLabel: String,
         anime: AnimeItem,
         episode: EpisodeInfo,
         audioMode: AudioMode,
         startPosMs: Long,
     ): PlaybackRequest? = runCatching {
-        val base = prefs.consumetApiBaseUrl
         if (base.isBlank()) return@runCatching null
 
         val endpoint = "$base/meta/anilist/watch/${anime.id}-${episode.number}?category=${audioMode.key}"
@@ -490,7 +530,7 @@ class AnimeRepository(
             audioMode = audioMode,
             captions = captions,
             startPositionMs = startPosMs,
-            sourceName = "${audioMode.label} · Consumet",
+            sourceName = "${audioMode.label} · $providerLabel",
             referer = root.optJSONObject("headers")?.optString("Referer")?.takeIf { it.isNotBlank() },
         )
     }.getOrNull()
