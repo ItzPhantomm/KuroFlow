@@ -1082,6 +1082,8 @@ fun PlayerScreen(
                                 }
 
                                 "caption_size" -> {
+                                    CaptionPreviewCard(captionSizeScale, captionStyle)
+                                    Spacer(Modifier.height(6.dp))
                                     CAPTION_SIZES.forEach { (scale, label) ->
                                         SettingsOptionRow(label, kotlin.math.abs(captionSizeScale - scale) < 0.05f) {
                                             onChangeCaptionSize(scale)
@@ -1091,6 +1093,8 @@ fun PlayerScreen(
                                 }
 
                                 "caption_style" -> {
+                                    CaptionPreviewCard(captionSizeScale, captionStyle)
+                                    Spacer(Modifier.height(6.dp))
                                     CAPTION_STYLES.forEach { (key, label) ->
                                         SettingsOptionRow(label, captionStyle == key) {
                                             onChangeCaptionStyle(key)
@@ -1345,6 +1349,48 @@ private fun SettingsOptionRow(
             )
             if (selected) {
                 Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptionPreviewCard(sizeScale: Float, styleKey: String) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF232330),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(68.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val baseSize = 14f * sizeScale
+            val fontSize = androidx.compose.ui.unit.TextUnit(baseSize, androidx.compose.ui.unit.TextUnitType.Sp)
+            val shadow = if (styleKey == "shadow" || styleKey == "outline") {
+                androidx.compose.ui.graphics.Shadow(
+                    color = Color.Black,
+                    offset = androidx.compose.ui.geometry.Offset(if (styleKey == "outline") 0f else 1.5f, if (styleKey == "outline") 0f else 2f),
+                    blurRadius = if (styleKey == "outline") 6f else 4f,
+                )
+            } else null
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (styleKey == "box") Color.Black.copy(alpha = 0.78f) else Color.Transparent)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "Sample subtitle line",
+                    color = Color.White,
+                    fontSize = fontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    style = androidx.compose.ui.text.TextStyle(shadow = shadow),
+                )
             }
         }
     }

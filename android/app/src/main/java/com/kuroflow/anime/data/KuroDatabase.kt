@@ -11,7 +11,7 @@ import org.json.JSONArray
  * Offline-first SQLite cache (WAL mode) storing anime metadata, watch history,
  * and saved library entries.
  */
-class KuroDatabase(context: Context) : SQLiteOpenHelper(context, "kuroflow.db", null, 1) {
+class KuroDatabase(context: Context) : SQLiteOpenHelper(context, "kuroflow.db", null, 2) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -65,9 +65,33 @@ class KuroDatabase(context: Context) : SQLiteOpenHelper(context, "kuroflow.db", 
             )
             """.trimIndent()
         )
+        createDownloadsTable(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            createDownloadsTable(db)
+        }
+    }
+
+    private fun createDownloadsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS downloads (
+                anime_id INTEGER NOT NULL,
+                episode_number INTEGER NOT NULL,
+                anime_title TEXT NOT NULL,
+                episode_title TEXT NOT NULL,
+                progress REAL NOT NULL,
+                state TEXT NOT NULL,
+                local_path TEXT,
+                error_message TEXT,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (anime_id, episode_number)
+            )
+            """.trimIndent()
+        )
+    }
 
     fun cacheAnime(items: List<AnimeItem>) {
         if (items.isEmpty()) return
@@ -205,6 +229,56 @@ class KuroDatabase(context: Context) : SQLiteOpenHelper(context, "kuroflow.db", 
             while (c.moveToNext()) out += c.toAnimeItem()
         }
         return out
+    }
+
+    fun upsertDownload(item: DownloadItem) {
+        val values = ContentValues().apply {
+            put("anime_id", item.animeId)
+            put("episode_number", item.episodeNumber)
+            put("anime_title", item.animeTitle)
+            put("episode_title", item.episodeTitle)
+            put("progress", item.progress)
+            put("state", item.state)
+            if (item.localPath != null) put("local_path", item.localPath) else putNull("local_path")
+            if (item.errorMessage != null) put("error_message", item.errorMessage) else putNull("error_message")
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("downloads", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getDownloads(): List<DownloadItem> {
+        val out = mutableListOf<DownloadItem>()
+        readableDatabase.rawQuery(
+            """
+            SELECT anime_id, anime_title, episode_number, episode_title,
+                   progress, state, local_path, error_message
+            FROM downloads
+            ORDER BY updated_at DESC
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += DownloadItem(
+                    animeId = c.getLong(0),
+                    animeTitle = c.getString(1),
+                    episodeNumber = c.getInt(2),
+                    episodeTitle = c.getString(3),
+                    progress = c.getFloat(4),
+                    state = c.getString(5),
+                    localPath = if (c.isNull(6)) null else c.getString(6),
+                    errorMessage = if (c.isNull(7)) null else c.getString(7),
+                )
+            }
+        }
+        return out
+    }
+
+    fun deleteDownload(animeId: Long, episodeNumber: Int) {
+        writableDatabase.delete(
+            "downloads",
+            "anime_id = ? AND episode_number = ?",
+            arrayOf(animeId.toString(), episodeNumber.toString()),
+        )
     }
 
     fun clearCache() {

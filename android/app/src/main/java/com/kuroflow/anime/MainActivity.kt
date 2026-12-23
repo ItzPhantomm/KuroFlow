@@ -162,6 +162,7 @@ private fun KuroFlowApp() {
     var updateDownloadState by remember { mutableStateOf(UpdateDownloadState()) }
 
     var trending by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
+    var discoverItems by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
     var history by remember { mutableStateOf<List<WatchRecord>>(emptyList()) }
     var saved by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
     var downloads by remember { mutableStateOf<List<DownloadItem>>(emptyList()) }
@@ -185,9 +186,11 @@ private fun KuroFlowApp() {
         scope.launch(Dispatchers.IO) {
             val h = repository.getWatchHistory()
             val s = repository.getSavedAnime()
+            val d = repository.getDownloads()
             withContext(Dispatchers.Main) {
                 history = h
                 saved = s
+                downloads = d
             }
         }
     }
@@ -198,7 +201,9 @@ private fun KuroFlowApp() {
             val cached = withContext(Dispatchers.IO) { repository.getCachedAnime() }
             if (cached.isNotEmpty() && trending.isEmpty()) trending = cached
             val fresh = repository.fetchTrending(24)
+            val popular = repository.fetchPopular(20)
             trending = fresh
+            discoverItems = popular
             if (searchQuery.isBlank()) searchResults = fresh
             reloadLocal()
             isHomeLoading = false
@@ -244,13 +249,14 @@ private fun KuroFlowApp() {
         }
     }
 
-    val recommendations = remember(trending, history, saved) {
-        RecommendationEngine.recommend(trending, history, saved, limit = 24)
+    val recommendations = remember(trending, discoverItems, history, saved) {
+        val combined = (trending + discoverItems).distinctBy { it.id }
+        RecommendationEngine.recommend(combined, history, saved, limit = 24)
     }
 
     LaunchedEffect(Unit) {
         refreshHome()
-        AppUpdater.fetchLatestRelease("1.3.0", onlyIfNewer = true).onSuccess { rel ->
+        AppUpdater.fetchLatestRelease("1.4.0", onlyIfNewer = true).onSuccess { rel ->
             if (rel != null) {
                 pendingIsNewer = true
                 updateDownloadState = UpdateDownloadState()
@@ -325,6 +331,7 @@ private fun KuroFlowApp() {
                         when (tab) {
                             Destination.HOME -> HomeScreen(
                                 items = trending,
+                                discoverItems = discoverItems,
                                 recommendations = recommendations,
                                 history = history,
                                 isLoading = isHomeLoading,
@@ -402,6 +409,7 @@ private fun KuroFlowApp() {
                                 },
                                 onRemoveDownload = { dl ->
                                     downloader.deleteLocal(dl.localPath)
+                                    scope.launch(Dispatchers.IO) { repository.removeDownload(dl.animeId, dl.episodeNumber) }
                                     downloads = downloads.filterNot { it.animeId == dl.animeId && it.episodeNumber == dl.episodeNumber }
                                 },
                             )
@@ -456,16 +464,16 @@ private fun KuroFlowApp() {
                                 onCheckUpdate = {
                                     updateStatusText = "Checking GitHub Releases..."
                                     scope.launch {
-                                        AppUpdater.fetchLatestRelease("1.3.0", onlyIfNewer = false)
+                                        AppUpdater.fetchLatestRelease("1.4.0", onlyIfNewer = false)
                                             .onSuccess { rel ->
                                                 if (rel != null) {
-                                                    val newer = AppUpdater.isNewerVersion(rel.versionName, "1.3.0")
+                                                    val newer = AppUpdater.isNewerVersion(rel.versionName, "1.4.0")
                                                     pendingIsNewer = newer
                                                     updateDownloadState = UpdateDownloadState()
                                                     pendingUpdate = rel
-                                                    updateStatusText = if (newer) "Update available: ${rel.tagName}" else "Up to date (v1.3.0)"
+                                                    updateStatusText = if (newer) "Update available: ${rel.tagName}" else "Up to date (v1.4.0)"
                                                 } else {
-                                                    updateStatusText = "Up to date (v1.3.0)"
+                                                    updateStatusText = "Up to date (v1.4.0)"
                                                 }
                                             }
                                             .onFailure { err ->
@@ -714,17 +722,33 @@ private fun KuroFlowApp() {
                                                 },
                                             )
                                             result.onSuccess { localPath ->
+                                                val done = DownloadItem(
+                                                    animeId = detail.id,
+                                                    animeTitle = detail.title,
+                                                    episodeNumber = ep.number,
+                                                    episodeTitle = ep.title,
+                                                    progress = 1f,
+                                                    state = "Completed",
+                                                    localPath = localPath,
+                                                )
+                                                scope.launch(Dispatchers.IO) { repository.saveDownload(done) }
                                                 downloads = downloads.map { d ->
-                                                    if (d.animeId == detail.id && d.episodeNumber == ep.number) {
-                                                        d.copy(state = "Completed", progress = 1f, localPath = localPath)
-                                                    } else d
+                                                    if (d.animeId == detail.id && d.episodeNumber == ep.number) done else d
                                                 }
                                                 Toast.makeText(context, "Saved Ep ${ep.number} offline", Toast.LENGTH_SHORT).show()
                                             }.onFailure { err ->
+                                                val failed = DownloadItem(
+                                                    animeId = detail.id,
+                                                    animeTitle = detail.title,
+                                                    episodeNumber = ep.number,
+                                                    episodeTitle = ep.title,
+                                                    progress = 0f,
+                                                    state = "Failed",
+                                                    errorMessage = err.message?.take(60) ?: "Error",
+                                                )
+                                                scope.launch(Dispatchers.IO) { repository.saveDownload(failed) }
                                                 downloads = downloads.map { d ->
-                                                    if (d.animeId == detail.id && d.episodeNumber == ep.number) {
-                                                        d.copy(state = "Failed", errorMessage = err.message?.take(60) ?: "Error")
-                                                    } else d
+                                                    if (d.animeId == detail.id && d.episodeNumber == ep.number) failed else d
                                                 }
                                                 Toast.makeText(context, "Download failed: ${err.message?.take(40)}", Toast.LENGTH_SHORT).show()
                                             }
@@ -846,7 +870,7 @@ private fun KuroFlowApp() {
             // LazyFlow 1:1 Update & Changelog Viewer Dialog with in-app APK install
             pendingUpdate?.let { rel ->
                 UpdateDialog(
-                    currentVersion = "1.3.0",
+                    currentVersion = "1.4.0",
                     release = rel,
                     isUpdateAvailable = pendingIsNewer,
                     downloadState = updateDownloadState,

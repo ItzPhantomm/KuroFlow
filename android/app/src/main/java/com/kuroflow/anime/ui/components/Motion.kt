@@ -158,6 +158,16 @@ fun ShimmerBox(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 20.dp,
 ) {
+    val reduced = rememberReducedMotion()
+    val base = MaterialTheme.colorScheme.surfaceContainerHigh
+    if (reduced) {
+        Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(base),
+        )
+        return
+    }
     val transition = rememberInfiniteTransition(label = "shimmer")
     val shift by transition.animateFloat(
         initialValue = -300f,
@@ -168,7 +178,6 @@ fun ShimmerBox(
         ),
         label = "shimmer-shift",
     )
-    val base = MaterialTheme.colorScheme.surfaceContainerHigh
     val highlight = MaterialTheme.colorScheme.surfaceContainerHighest
     Box(
         modifier = modifier

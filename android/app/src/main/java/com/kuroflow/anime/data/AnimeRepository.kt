@@ -73,6 +73,45 @@ class AnimeRepository(
         }
     }
 
+    /**
+     * Fetches a distinct seasonal/airing popular feed so Home's Discover section
+     * and the Recommendation Engine draw from a broader catalog.
+     */
+    suspend fun fetchPopular(pageSize: Int = 20): List<AnimeItem> = withContext(Dispatchers.IO) {
+        val query = """
+            query (${"$"}perPage: Int) {
+              Page(page: 1, perPage: ${"$"}perPage) {
+                media(type: ANIME, status: RELEASING, sort: [SCORE_DESC, POPULARITY_DESC]) {
+                  id idMal
+                  title { romaji english native }
+                  description(asHtml: false)
+                  coverImage { extraLarge large color }
+                  bannerImage
+                  episodes
+                  nextAiringEpisode { episode }
+                  status format averageScore seasonYear genres
+                }
+              }
+            }
+        """.trimIndent()
+        val body = JSONObject()
+            .put("query", query)
+            .put("variables", JSONObject().put("perPage", pageSize))
+            .toString()
+
+        val parsed = runCatching {
+            val raw = postJson(ANILIST_URL, body)
+            val rustJson = NativeCore.parseAniListPageJson(raw)
+            if (rustJson != null && rustJson != "[]") parseItemsArray(rustJson)
+            else parseAniListPageFallback(raw)
+        }.getOrDefault(emptyList())
+
+        if (parsed.isNotEmpty()) {
+            db.cacheAnime(parsed)
+        }
+        parsed
+    }
+
     suspend fun searchAnime(queryText: String, format: String? = null): List<AnimeItem> =
         withContext(Dispatchers.IO) {
             val trimmed = queryText.trim()
@@ -617,6 +656,9 @@ class AnimeRepository(
     fun isSaved(animeId: Long): Boolean = db.isSaved(animeId)
     fun toggleSaved(anime: AnimeItem): Boolean = db.toggleSaved(anime)
     fun getSavedAnime(): List<AnimeItem> = db.getSavedAnime()
+    fun getDownloads(): List<DownloadItem> = db.getDownloads()
+    fun saveDownload(item: DownloadItem) = db.upsertDownload(item)
+    fun removeDownload(animeId: Long, episodeNumber: Int) = db.deleteDownload(animeId, episodeNumber)
     fun clearCache() {
         episodeCache.clear()
         skipCache.clear()

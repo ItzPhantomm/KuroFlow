@@ -43,7 +43,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -72,6 +74,7 @@ import kotlin.math.absoluteValue
 @Composable
 fun HomeScreen(
     items: List<AnimeItem>,
+    discoverItems: List<AnimeItem>,
     recommendations: List<RecommendedAnime>,
     history: List<WatchRecord>,
     isLoading: Boolean,
@@ -82,8 +85,9 @@ fun HomeScreen(
     onOpenRecommended: () -> Unit,
 ) {
     val reducedMotion = rememberReducedMotion()
+    val pagerScope = rememberCoroutineScope()
     val historyById = remember(history) { history.associateBy { it.animeId } }
-    val catalogById = remember(items) { items.associateBy { it.id } }
+    val catalogById = remember(items, discoverItems) { (items + discoverItems).associateBy { it.id } }
     val heroItems = remember(recommendations, items) {
         if (recommendations.isNotEmpty()) recommendations.take(5)
         else items.take(5).map { RecommendedAnime(it, it.score ?: 80, "Featured") }
@@ -133,14 +137,14 @@ fun HomeScreen(
                         onClick = onOpenRecommended,
                         interactionSource = recSrc,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .springPress(recSrc, 0.9f),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = "Recommended",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                     val refreshSrc = remember { MutableInteractionSource() }
@@ -148,14 +152,14 @@ fun HomeScreen(
                         onClick = onRefresh,
                         interactionSource = refreshSrc,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .springPress(refreshSrc, 0.9f),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "Refresh",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -240,13 +244,16 @@ fun HomeScreen(
                                         )
                                         Box(
                                             modifier = Modifier
-                                                .height(5.dp)
+                                                .height(6.dp)
                                                 .width(width)
                                                 .clip(CircleShape)
                                                 .background(
                                                     if (selected) MaterialTheme.colorScheme.primary
                                                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-                                                ),
+                                                )
+                                                .clickable {
+                                                    pagerScope.launch { pagerState.animateScrollToPage(index) }
+                                                },
                                         )
                                     }
                                 }
@@ -335,8 +342,9 @@ fun HomeScreen(
                 }
             }
 
-            // 5. Discover This Season
-            val moreItems = items.drop(12).ifEmpty { items.take(6) }
+            // 5. Discover This Season (distinct popular/airing feed)
+            val trendingIds = items.take(12).map { it.id }.toSet()
+            val moreItems = discoverItems.filterNot { it.id in trendingIds }.ifEmpty { items.drop(12).ifEmpty { items.take(6) } }
             if (moreItems.isNotEmpty()) {
                 item(key = "popular-header") {
                     StaggeredEntrance(index = 4) {

@@ -299,32 +299,32 @@ fun SettingsScreen(
             Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         }
 
-        // 1:1 LazyFlow Developer Card adapted for KuroFlow
+        // Developer Card harmonized with KuroFlow's indigo/violet identity
         item {
             val shift = rememberInfiniteTransition(label = "starCardShift")
-            val cobaltA by shift.animateColor(
-                initialValue = Color(0xFF1B6EF3),
-                targetValue = Color(0xFF1D4ED8),
+            val violetA by shift.animateColor(
+                initialValue = Color(0xFF4F46E5),
+                targetValue = Color(0xFF6D28D9),
                 animationSpec = infiniteRepeatable(tween(3600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "cobaltA",
+                label = "violetA",
             )
-            val cobaltB by shift.animateColor(
-                initialValue = Color(0xFF1E40AF),
-                targetValue = Color(0xFF2563EB),
+            val violetB by shift.animateColor(
+                initialValue = Color(0xFF3730A3),
+                targetValue = Color(0xFF7C3AED),
                 animationSpec = infiniteRepeatable(tween(3600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "cobaltB",
+                label = "violetB",
             )
-            val tealA by shift.animateColor(
-                initialValue = Color(0xFF0EA5E9),
-                targetValue = Color(0xFF06B6D4),
+            val accentA by shift.animateColor(
+                initialValue = Color(0xFF7C3AED),
+                targetValue = Color(0xFF9333EA),
                 animationSpec = infiniteRepeatable(tween(3900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "tealA",
+                label = "accentA",
             )
-            val tealB by shift.animateColor(
-                initialValue = Color(0xFF14B8A6),
-                targetValue = Color(0xFF0284C7),
+            val accentB by shift.animateColor(
+                initialValue = Color(0xFF6366F1),
+                targetValue = Color(0xFF4F46E5),
                 animationSpec = infiniteRepeatable(tween(3900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "tealB",
+                label = "accentB",
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -332,7 +332,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(28.dp))
-                        .background(Brush.linearGradient(listOf(cobaltA, cobaltB)))
+                        .background(Brush.linearGradient(listOf(violetA, violetB)))
                         .clickable {
                             runCatching {
                                 ctx.startActivity(
@@ -394,7 +394,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(shareShape)
-                        .background(Brush.horizontalGradient(listOf(tealA, tealB)))
+                        .background(Brush.horizontalGradient(listOf(accentA, accentB)))
                         .clickable {
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
@@ -620,7 +620,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("App Updates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            updateStatusText.ifBlank { "v1.3.0 · GitHub Releases" },
+                            updateStatusText.ifBlank { "v1.4.0 · GitHub Releases" },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
