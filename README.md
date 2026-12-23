@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ItzPhantomm/KuroFlow/releases/latest"><strong>Download APK (v1.1.1)</strong></a> ·
+  <a href="https://github.com/ItzPhantomm/KuroFlow/releases/latest"><strong>Download APK (v1.1.2)</strong></a> ·
   <a href="https://kuroflow-api.vercel.app">Live API</a> ·
   <a href="./ARCHITECTURE.md">Architecture</a> ·
   <a href="./branding/BRAND.md">Brand Guide</a>

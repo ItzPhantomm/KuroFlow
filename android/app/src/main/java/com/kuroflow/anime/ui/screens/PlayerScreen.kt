@@ -132,14 +132,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
-import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -263,41 +257,17 @@ fun PlayerScreen(
         }
         val mediaItem = mediaItemBuilder.build()
 
-        val player = ExoPlayer.Builder(context)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
+            .setMediaSourceFactory(mediaSourceFactory)
             .build()
-
-        if (isHls) {
-            val extractorFactory = DefaultHlsExtractorFactory(
-                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
-                true,
-            )
-            val hlsSource: MediaSource = HlsMediaSource.Factory(dataSourceFactory)
-                .setExtractorFactory(extractorFactory)
-                .setAllowChunklessPreparation(false)
-                .createMediaSource(mediaItem)
-            if (subtitleConfigs.isNotEmpty()) {
-                val subSources = subtitleConfigs.map { cfg ->
-                    SingleSampleMediaSource.Factory(dataSourceFactory)
-                        .setTreatLoadErrorsAsEndOfStream(true)
-                        .createMediaSource(cfg, C.TIME_UNSET)
-                }
-                player.setMediaSource(MergingMediaSource(hlsSource, *subSources.toTypedArray()))
-            } else {
-                player.setMediaSource(hlsSource)
+            .apply {
+                setMediaItem(mediaItem)
+                if (request.startPositionMs > 0L) seekTo(request.startPositionMs)
+                playWhenReady = true
+                prepare()
             }
-        } else {
-            val progressiveSource = DefaultMediaSourceFactory(dataSourceFactory)
-                .createMediaSource(mediaItem)
-            player.setMediaSource(progressiveSource)
-        }
-
-        player.apply {
-            if (request.startPositionMs > 0L) seekTo(request.startPositionMs)
-            playWhenReady = true
-            prepare()
-        }
     }
 
     var isPlaying by remember { mutableStateOf(true) }
@@ -368,7 +338,13 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                playerError = error.localizedMessage?.take(120) ?: "Playback error (${error.errorCodeName})"
+                val root = error.cause
+                val detail = when {
+                    root != null -> "${error.errorCodeName}: ${root.javaClass.simpleName} (${root.message?.take(100).orEmpty()})"
+                    else -> "${error.errorCodeName}: ${error.localizedMessage?.take(100).orEmpty()}"
+                }
+                android.util.Log.e("KuroPlayer", "Playback error url=${request.streamUrl}", error)
+                playerError = detail
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -572,9 +548,9 @@ fun PlayerScreen(
                     )
                     Text(
                         text = playerError.orEmpty(),
-                        color = Color.White.copy(alpha = 0.72f),
+                        color = Color.White.copy(alpha = 0.78f),
                         style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
+                        maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
