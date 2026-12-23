@@ -316,6 +316,8 @@ fun PlayerScreen(
     var seekSide by remember { mutableStateOf<String?>(null) } // "back" | "fwd"
     var hudLabel by remember { mutableStateOf<String?>(null) }
     var hudKind by remember { mutableStateOf("vol") }
+    var gestureVolume by remember { mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()) }
+    var gestureBrightness by remember { mutableFloatStateOf(0.5f) }
     var sliderDragging by remember { mutableStateOf(false) }
     var sliderFraction by remember { mutableFloatStateOf(0f) }
 
@@ -474,26 +476,38 @@ fun PlayerScreen(
             }
             .pointerInput(isLocked, isInPip) {
                 if (isLocked || isInPip) return@pointerInput
-                detectVerticalDragGestures { change, dragAmount ->
-                    val delta = -dragAmount / (size.height.coerceAtLeast(1) * 0.85f)
-                    if (change.position.x < size.width / 2f) {
-                        val lp = activity?.window?.attributes
-                        if (lp != null) {
-                            val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
-                            val next = (current + delta).coerceIn(0.05f, 1f)
-                            lp.screenBrightness = next
-                            activity.window.attributes = lp
-                            hudKind = "bright"
-                            hudLabel = "${(next * 100).toInt()}%"
+                detectVerticalDragGestures(
+                    onDragStart = { startOffset ->
+                        if (startOffset.x < size.width / 2f) {
+                            val current = activity?.window?.attributes?.screenBrightness ?: -1f
+                            gestureBrightness = if (current < 0f) 0.5f else current
+                        } else {
+                            gestureVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
                         }
-                    } else {
-                        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
-                        val next = (current + delta * maxVolume).coerceIn(0f, maxVolume.toFloat())
-                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next.toInt(), 0)
-                        hudKind = "vol"
-                        hudLabel = "${((next / maxVolume) * 100).toInt()}%"
-                    }
-                }
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        val delta = -dragAmount / (size.height.coerceAtLeast(1) * 0.72f)
+                        if (change.position.x < size.width / 2f) {
+                            val lp = activity?.window?.attributes
+                            if (lp != null) {
+                                gestureBrightness = (gestureBrightness + delta).coerceIn(0.05f, 1f)
+                                lp.screenBrightness = gestureBrightness
+                                activity.window.attributes = lp
+                                hudKind = "bright"
+                                hudLabel = "${kotlin.math.round(gestureBrightness * 100f).toInt()}%"
+                            }
+                        } else {
+                            val prevInt = kotlin.math.round(gestureVolume).toInt()
+                            gestureVolume = (gestureVolume + delta * maxVolume).coerceIn(0f, maxVolume.toFloat())
+                            val nextInt = kotlin.math.round(gestureVolume).toInt()
+                            if (nextInt != prevInt) {
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextInt, 0)
+                            }
+                            hudKind = "vol"
+                            hudLabel = "${kotlin.math.round((gestureVolume / maxVolume) * 100f).toInt()}%"
+                        }
+                    },
+                )
             },
     ) {
         AndroidView(

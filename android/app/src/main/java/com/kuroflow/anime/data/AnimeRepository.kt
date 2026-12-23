@@ -350,7 +350,13 @@ class AnimeRepository(
         val results = searchRoot.optJSONObject("data")?.optJSONArray("results") ?: return@runCatching null
         if (results.length() == 0) return@runCatching null
 
-        val bestIdx = pickBestMatch(anime.title, results) { it.optString("title") }
+        val bestIdx = pickBestMatch(anime.title, results) { obj ->
+            val en = obj.optString("title")
+            val jp = obj.optString("titleJp")
+            if (jp.isNotBlank() && levenshtein(normalizeTitle(anime.title), normalizeTitle(jp)) <
+                levenshtein(normalizeTitle(anime.title), normalizeTitle(en))
+            ) jp else en
+        }
         val slug = results.getJSONObject(bestIdx).optString("slug")
         if (slug.isBlank()) return@runCatching null
 
