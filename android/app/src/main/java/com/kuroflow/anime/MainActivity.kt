@@ -239,7 +239,7 @@ private fun KuroFlowApp() {
 
     LaunchedEffect(Unit) {
         refreshHome()
-        pendingUpdate = AppUpdater.fetchLatest("1.1.2", onlyIfNewer = true)
+        pendingUpdate = AppUpdater.fetchLatest("1.1.3", onlyIfNewer = true)
     }
 
     LaunchedEffect(showBoot) {
@@ -436,12 +436,12 @@ private fun KuroFlowApp() {
                                 onCheckUpdate = {
                                     updateStatusText = "Checking GitHub Releases..."
                                     scope.launch {
-                                        val rel = AppUpdater.fetchLatest("1.1.2", onlyIfNewer = true)
+                                        val rel = AppUpdater.fetchLatest("1.1.3", onlyIfNewer = true)
                                         if (rel != null) {
                                             pendingUpdate = rel
                                             updateStatusText = "Update available: ${rel.tagName}"
                                         } else {
-                                            updateStatusText = "Up to date (v1.1.2)"
+                                            updateStatusText = "Up to date (v1.1.3)"
                                         }
                                     }
                                 },

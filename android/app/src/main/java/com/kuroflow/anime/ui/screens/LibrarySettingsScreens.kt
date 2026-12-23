@@ -620,7 +620,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("App Updates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            updateStatusText.ifBlank { "v1.1.2 · GitHub Releases" },
+                            updateStatusText.ifBlank { "v1.1.3 · GitHub Releases" },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

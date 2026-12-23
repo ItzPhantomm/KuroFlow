@@ -217,10 +217,10 @@ fun PlayerScreen(
         }
     }
 
-    val trackSelector = remember { DefaultTrackSelector(context) }
     var retryToken by remember { mutableIntStateOf(0) }
 
-    val exoPlayer = remember(request.streamUrl, request.captions, retryToken) {
+    val playerPair = remember(request.streamUrl, request.captions, retryToken) {
+        val localTrackSelector = DefaultTrackSelector(context)
         val httpFactory = DefaultHttpDataSource.Factory().apply {
             setAllowCrossProtocolRedirects(true)
             setConnectTimeoutMs(15_000)
@@ -258,8 +258,8 @@ fun PlayerScreen(
         val mediaItem = mediaItemBuilder.build()
 
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
-        ExoPlayer.Builder(context)
-            .setTrackSelector(trackSelector)
+        val player = ExoPlayer.Builder(context)
+            .setTrackSelector(localTrackSelector)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
             .apply {
@@ -268,7 +268,10 @@ fun PlayerScreen(
                 playWhenReady = true
                 prepare()
             }
+        player to localTrackSelector
     }
+    val exoPlayer = playerPair.first
+    val trackSelector = playerPair.second
 
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember(request.streamUrl, retryToken) { mutableStateOf(true) }
@@ -339,9 +342,12 @@ fun PlayerScreen(
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
                 val root = error.cause
+                val frame = root?.stackTrace?.firstOrNull()?.let {
+                    " @ ${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
+                }.orEmpty()
                 val detail = when {
-                    root != null -> "${error.errorCodeName}: ${root.javaClass.simpleName} (${root.message?.take(100).orEmpty()})"
-                    else -> "${error.errorCodeName}: ${error.localizedMessage?.take(100).orEmpty()}"
+                    root != null -> "${error.errorCodeName}: ${root.javaClass.simpleName}${frame}\n${root.message?.take(120).orEmpty()}"
+                    else -> "${error.errorCodeName}: ${error.localizedMessage?.take(120).orEmpty()}"
                 }
                 android.util.Log.e("KuroPlayer", "Playback error url=${request.streamUrl}", error)
                 playerError = detail
