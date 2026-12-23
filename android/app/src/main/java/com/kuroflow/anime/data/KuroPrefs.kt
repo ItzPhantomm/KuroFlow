@@ -53,10 +53,20 @@ class KuroPrefs(context: Context) {
         get() = if (sp.getString("preferred_audio", "sub") == "dub") AudioMode.DUB else AudioMode.SUB
         set(v) = sp.edit().putString("preferred_audio", v.key).apply()
 
-    /** Jinx / KuroFlow API base URL (deployed on Vercel). */
+    /** Jinx / KuroFlow built-in API base URL (deployed on Vercel). */
     var sourceApiBaseUrl: String
         get() = sp.getString("source_api_base_url", DEFAULT_API_URL)?.ifBlank { DEFAULT_API_URL } ?: DEFAULT_API_URL
         set(v) = sp.edit().putString("source_api_base_url", v.trim().trimEnd('/')).apply()
+
+    /** Optional secondary ryanwtf7/hianime-api instance base URL for automatic fallback. */
+    var hianimeApiBaseUrl: String
+        get() = sp.getString("hianime_api_base_url", "") ?: ""
+        set(v) = sp.edit().putString("hianime_api_base_url", v.trim().trimEnd('/')).apply()
+
+    /** Provider preference: "auto" | "jinx" | "hianime". */
+    var preferredProvider: String
+        get() = sp.getString("preferred_provider", "auto") ?: "auto"
+        set(v) = sp.edit().putString("preferred_provider", v).apply()
 
     companion object {
         const val DEFAULT_API_URL = "https://kuroflow-api.vercel.app"

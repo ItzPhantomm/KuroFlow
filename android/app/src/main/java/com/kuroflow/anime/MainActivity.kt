@@ -24,12 +24,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,10 +40,13 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,6 +87,8 @@ import com.kuroflow.anime.ui.screens.SearchScreen
 import com.kuroflow.anime.ui.screens.SettingsScreen
 import com.kuroflow.anime.ui.theme.KuroFlowTheme
 import com.kuroflow.anime.ui.theme.rememberAnimatedThemeBrush
+import com.kuroflow.anime.update.AppUpdater
+import com.kuroflow.anime.update.ReleaseInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -127,7 +134,12 @@ private fun KuroFlowApp() {
     var autoSkip by remember { mutableStateOf(prefs.autoSkip) }
     var autoNext by remember { mutableStateOf(prefs.autoNext) }
     var audioMode by remember { mutableStateOf(prefs.preferredAudio) }
+    var preferredProvider by remember { mutableStateOf(prefs.preferredProvider) }
     var sourceApiBaseUrl by remember { mutableStateOf(prefs.sourceApiBaseUrl) }
+    var hianimeApiBaseUrl by remember { mutableStateOf(prefs.hianimeApiBaseUrl) }
+    var providerStatusText by remember { mutableStateOf("") }
+    var updateStatusText by remember { mutableStateOf("") }
+    var pendingUpdate by remember { mutableStateOf<ReleaseInfo?>(null) }
 
     var trending by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
     var history by remember { mutableStateOf<List<WatchRecord>>(emptyList()) }
@@ -144,6 +156,8 @@ private fun KuroFlowApp() {
     var detailEpisodes by remember { mutableStateOf<List<EpisodeInfo>>(emptyList()) }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
     var activeSkips by remember { mutableStateOf<List<SkipInterval>>(emptyList()) }
+    var resolvingLabel by remember { mutableStateOf<String?>(null) }
+    var resolveFailed by remember { mutableStateOf<Triple<AnimeItem, EpisodeInfo, AudioMode>?>(null) }
 
     fun reloadLocal() {
         scope.launch(Dispatchers.IO) {
@@ -186,28 +200,26 @@ private fun KuroFlowApp() {
 
     fun resolveAndPlay(anime: AnimeItem, ep: EpisodeInfo, mode: AudioMode = audioMode, startMs: Long = 0L) {
         scope.launch {
-            val req = repository.resolveFromConfiguredApi(anime, ep, mode, startMs)
+            resolvingLabel = "Resolving Ep ${ep.number} (${mode.label})..."
+            val req = repository.resolveStreamMultiProvider(anime, ep, mode, startMs)
+            resolvingLabel = null
             if (req != null) {
-                activeSkips = emptyList()
+                activeSkips = req.skipIntervals
                 activePlayback = req
-                activeSkips = repository.fetchAniSkip(anime.malId, ep.number)
+                if (activeSkips.isEmpty()) {
+                    activeSkips = repository.fetchAniSkip(anime.malId, ep.number)
+                }
             } else {
-                Toast.makeText(
-                    context,
-                    if (sourceApiBaseUrl.isBlank()) "Add a Source API URL in Settings or tap 'Custom URL' to stream."
-                    else "No ${mode.label} stream returned for Ep ${ep.number}.",
-                    Toast.LENGTH_LONG,
-                ).show()
+                resolveFailed = Triple(anime, ep, mode)
             }
         }
     }
 
-    // Boot load immediately while BootOverlay plays
     LaunchedEffect(Unit) {
         refreshHome()
+        pendingUpdate = AppUpdater.fetchLatest("0.5.0", onlyIfNewer = true)
     }
 
-    // Show LazyFlow-style appreciation popup once after boot completes
     LaunchedEffect(showBoot) {
         if (!showBoot && !prefs.hasSeenAppreciation) {
             delay(450)
@@ -216,14 +228,12 @@ private fun KuroFlowApp() {
         }
     }
 
-    // Load real Ani.Zip episode titles/thumbnails/overviews when Detail opens
     LaunchedEffect(activeDetail?.id) {
         val target = activeDetail ?: return@LaunchedEffect
         detailEpisodes = emptyList()
         detailEpisodes = repository.fetchEpisodes(target)
     }
 
-    // Debounced search
     LaunchedEffect(searchQuery, searchFormat) {
         if (searchQuery.isBlank() && searchFormat == "ALL") {
             searchResults = trending
@@ -331,7 +341,11 @@ private fun KuroFlowApp() {
                                 gradientAngle = gradientAngle,
                                 autoSkip = autoSkip,
                                 autoNext = autoNext,
+                                preferredProvider = preferredProvider,
                                 sourceApiBaseUrl = sourceApiBaseUrl,
+                                hianimeApiBaseUrl = hianimeApiBaseUrl,
+                                providerStatusText = providerStatusText,
+                                updateStatusText = updateStatusText,
                                 onChangeThemeMode = { themeMode = it; prefs.themeMode = it },
                                 onChangeCustomPrimary = { customPrimary = it; prefs.customPrimary = it },
                                 onChangeCustomSecondary = { customSecondary = it; prefs.customSecondary = it },
@@ -341,7 +355,29 @@ private fun KuroFlowApp() {
                                 onChangeGradientAngle = { gradientAngle = it; prefs.gradientAngle = it },
                                 onToggleAutoSkip = { autoSkip = it; prefs.autoSkip = it },
                                 onToggleAutoNext = { autoNext = it; prefs.autoNext = it },
+                                onChangePreferredProvider = { preferredProvider = it; prefs.preferredProvider = it },
                                 onChangeSourceApiBaseUrl = { sourceApiBaseUrl = it; prefs.sourceApiBaseUrl = it },
+                                onChangeHianimeApiBaseUrl = { hianimeApiBaseUrl = it; prefs.hianimeApiBaseUrl = it },
+                                onPingProvider = {
+                                    providerStatusText = "Pinging..."
+                                    scope.launch {
+                                        val ping = repository.pingProvider()
+                                        providerStatusText = if (ping.ok) "Online · ${ping.label} (${ping.latencyMs} ms)"
+                                        else "Unreachable · ${ping.label} (${ping.latencyMs} ms)"
+                                    }
+                                },
+                                onCheckUpdate = {
+                                    updateStatusText = "Checking GitHub Releases..."
+                                    scope.launch {
+                                        val rel = AppUpdater.fetchLatest("0.5.0", onlyIfNewer = true)
+                                        if (rel != null) {
+                                            pendingUpdate = rel
+                                            updateStatusText = "Update available: ${rel.tagName}"
+                                        } else {
+                                            updateStatusText = "Up to date (v0.5.0)"
+                                        }
+                                    }
+                                },
                                 onClearCache = {
                                     scope.launch(Dispatchers.IO) {
                                         repository.clearCache()
@@ -355,7 +391,7 @@ private fun KuroFlowApp() {
                         }
                     }
 
-                    // Floating M3 Expressive dock with animated gradient support
+                    // Floating M3 Expressive dock
                     AnimatedVisibility(
                         visible = activeDetail == null && activePlayback == null,
                         enter = slideInVertically { it } + fadeIn(),
@@ -462,6 +498,29 @@ private fun KuroFlowApp() {
                 }
             }
 
+            // Resolving stream loading pill
+            AnimatedVisibility(
+                visible = resolvingLabel != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    tonalElevation = 8.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Text(resolvingLabel.orEmpty(), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+
             // Full-screen Landscape Media3 Player
             AnimatedVisibility(
                 visible = activePlayback != null,
@@ -502,6 +561,50 @@ private fun KuroFlowApp() {
                         onBack = { activePlayback = null },
                     )
                 }
+            }
+
+            // Resolve failure retry dialog
+            resolveFailed?.let { (anime, ep, mode) ->
+                val otherMode = if (mode == AudioMode.SUB) AudioMode.DUB else AudioMode.SUB
+                AlertDialog(
+                    onDismissRequest = { resolveFailed = null },
+                    title = { Text("Stream unavailable") },
+                    text = {
+                        Text("Could not resolve ${mode.label} for ${anime.title} Ep ${ep.number}. Try switching to ${otherMode.label} or retry.")
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            resolveFailed = null
+                            resolveAndPlay(anime, ep, otherMode)
+                        }) { Text("Try ${otherMode.label}") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            resolveFailed = null
+                            resolveAndPlay(anime, ep, mode)
+                        }) { Text("Retry") }
+                    },
+                )
+            }
+
+            // Update available dialog
+            pendingUpdate?.let { rel ->
+                AlertDialog(
+                    onDismissRequest = { pendingUpdate = null },
+                    title = { Text("Update available · ${rel.tagName}") },
+                    text = { Text(rel.body.ifBlank { "A newer version of KuroFlow is available on GitHub Releases." }) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rel.downloadUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                            pendingUpdate = null
+                        }) { Text("Download") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingUpdate = null }) { Text("Later") }
+                    },
+                )
             }
 
             // LazyFlow-style Appreciation Popup

@@ -8,13 +8,21 @@ import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+
+data class ProviderPing(
+    val ok: Boolean,
+    val label: String,
+    val latencyMs: Long,
+)
 
 /**
- * Unified KuroFlow data layer:
- * - AniList GraphQL catalogue & search (parsed in Rust `core-ffi`)
- * - Ani.Zip cross-DB episode metadata (real titles, thumbnails, overviews, air dates — same as AniDash)
- * - AniSkip v2 OP/ED/Recap timings (parsed in Rust `core-ffi`)
- * - Pluggable AniDash/Consumet-compatible source API resolver (no fake/hardcoded preview streams)
+ * Unified KuroFlow multi-provider data layer:
+ * - AniList GraphQL catalogue & search (parsed in Rust `libcore_ffi.so`, Kotlin fallback)
+ * - Ani.Zip cross-DB episode metadata (real titles, thumbnails, overviews, air dates)
+ * - Built-in Levenshtein fuzzy matcher (JustalK/ANIME-API pattern) picking the exact season/title
+ * - Primary built-in stream engine: KuroFlow Jinx API (`kuroflow-api.vercel.app`) -> verified 1080p HLS + captions + inline skip times
+ * - Secondary built-in adapter: `ryanwtf7/hianime-api` (`/api/v2/hianime/...`)
  */
 class AnimeRepository(
     private val db: KuroDatabase,
@@ -97,10 +105,6 @@ class AnimeRepository(
             }
         }
 
-    /**
-     * Fetches real episode metadata (titles, thumbnails, overviews, air dates) from Ani.Zip,
-     * the same cross-database bridge used by AniDash.
-     */
     suspend fun fetchEpisodes(anime: AnimeItem): List<EpisodeInfo> = withContext(Dispatchers.IO) {
         val fallbackCount = anime.displayEpisodeCount.coerceIn(1, 100)
         val fallback = (1..fallbackCount).map { ep ->
@@ -165,79 +169,219 @@ class AnimeRepository(
             }.getOrDefault(emptyList())
         }
 
+    suspend fun pingProvider(): ProviderPing = withContext(Dispatchers.IO) {
+        val base = prefs.sourceApiBaseUrl.ifBlank { KuroPrefs.DEFAULT_API_URL }
+        val start = System.currentTimeMillis()
+        runCatching {
+            val raw = getString("$base/api/health")
+            val ok = JSONObject(raw).optBoolean("ok", false)
+            ProviderPing(ok = ok, label = base.removePrefix("https://"), latencyMs = System.currentTimeMillis() - start)
+        }.getOrElse {
+            ProviderPing(ok = false, label = base.removePrefix("https://"), latencyMs = System.currentTimeMillis() - start)
+        }
+    }
+
     /**
-     * Resolves an episode stream via KuroFlow's Jinx API (`kuroflow-api.vercel.app`):
-     * 1. `GET /api/search?q={title}` -> pick best matching slug
-     * 2. `GET /api/stream?slug={slug}&episode={ep}&type={sub|dub}` -> signed HLS proxy, subtitles, skip times
+     * Multi-provider built-in stream resolution:
+     * Respects `preferredProvider` ("auto" | "jinx" | "hianime") and falls back seamlessly.
      */
-    suspend fun resolveFromConfiguredApi(
+    suspend fun resolveStreamMultiProvider(
         anime: AnimeItem,
         episode: EpisodeInfo,
         audioMode: AudioMode,
         startPosMs: Long = 0L,
     ): PlaybackRequest? = withContext(Dispatchers.IO) {
+        val mode = prefs.preferredProvider
+        val order = when (mode) {
+            "hianime" -> listOf("hianime", "jinx")
+            "jinx" -> listOf("jinx", "hianime")
+            else -> listOf("jinx", "hianime")
+        }
+        for (provider in order) {
+            val result = when (provider) {
+                "jinx" -> resolveViaJinx(anime, episode, audioMode, startPosMs)
+                "hianime" -> resolveViaHiAnime(anime, episode, audioMode, startPosMs)
+                else -> null
+            }
+            if (result != null) return@withContext result
+        }
+        null
+    }
+
+    private fun resolveViaJinx(
+        anime: AnimeItem,
+        episode: EpisodeInfo,
+        audioMode: AudioMode,
+        startPosMs: Long,
+    ): PlaybackRequest? = runCatching {
         val base = prefs.sourceApiBaseUrl.ifBlank { KuroPrefs.DEFAULT_API_URL }
-        runCatching {
-            val encodedTitle = java.net.URLEncoder.encode(anime.title, "UTF-8")
-            val searchRaw = getString("$base/api/search?q=$encodedTitle")
-            val searchRoot = JSONObject(searchRaw)
-            if (searchRoot.optBoolean("ok", false)) {
-                val results = searchRoot.optJSONObject("data")?.optJSONArray("results")
-                if (results != null && results.length() > 0) {
-                    var slug = results.getJSONObject(0).optString("slug")
-                    val wanted = anime.title.lowercase().replace(Regex("[^a-z0-9]"), "")
-                    for (i in 0 until results.length()) {
-                        val candidate = results.getJSONObject(i)
-                        val cTitle = candidate.optString("title").lowercase().replace(Regex("[^a-z0-9]"), "")
-                        if (cTitle == wanted) {
-                            slug = candidate.optString("slug")
-                            break
-                        }
-                    }
-                    if (slug.isNotBlank()) {
-                        val streamRaw = getString("$base/api/stream?slug=${java.net.URLEncoder.encode(slug, "UTF-8")}&episode=${episode.number}&type=${audioMode.key}")
-                        val streamRoot = JSONObject(streamRaw)
-                        val data = streamRoot.optJSONObject("data")
-                        if (streamRoot.optBoolean("ok", false) && data != null) {
-                            val streamUrl = data.optJSONObject("master")?.optString("proxy")?.takeIf { it.isNotBlank() }
-                                ?: data.optJSONArray("sources")?.optJSONObject(0)?.optString("proxy")
-                                ?: ""
-                            if (streamUrl.isNotBlank()) {
-                                val captions = mutableListOf<CaptionTrack>()
-                                val subs = data.optJSONArray("subtitles")
-                                if (subs != null) {
-                                    for (i in 0 until subs.length()) {
-                                        val s = subs.getJSONObject(i)
-                                        val kind = s.optString("kind")
-                                        val url = s.optString("proxy").ifBlank { s.optString("file") }
-                                        if (url.isNotBlank() && !kind.equals("thumbnails", true)) {
-                                            captions += CaptionTrack(
-                                                label = s.optString("label", "English"),
-                                                url = url,
-                                                language = s.optString("label", "en").take(2).lowercase(),
-                                                mimeType = if (url.contains(".srt", true)) "application/x-subrip" else "text/vtt",
-                                            )
-                                        }
-                                    }
-                                }
-                                return@runCatching PlaybackRequest(
-                                    anime = anime,
-                                    episodeNumber = episode.number,
-                                    episodeTitle = episode.title,
-                                    streamUrl = streamUrl,
-                                    audioMode = audioMode,
-                                    captions = captions,
-                                    startPositionMs = startPosMs,
-                                    sourceName = "${audioMode.label} · KuroFlow API",
-                                )
-                            }
-                        }
-                    }
+        val q = URLEncoder.encode(anime.title, "UTF-8")
+        val searchRoot = JSONObject(getString("$base/api/search?q=$q"))
+        if (!searchRoot.optBoolean("ok", false)) return@runCatching null
+        val results = searchRoot.optJSONObject("data")?.optJSONArray("results") ?: return@runCatching null
+        if (results.length() == 0) return@runCatching null
+
+        // Levenshtein fuzzy matching (JustalK/ANIME-API pattern)
+        var bestIdx = 0
+        var bestDist = Int.MAX_VALUE
+        val targetNorm = normalizeTitle(anime.title)
+        for (i in 0 until results.length()) {
+            val candTitle = results.getJSONObject(i).optString("title")
+            val dist = levenshtein(targetNorm, normalizeTitle(candTitle))
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = i
+            }
+        }
+        val slug = results.getJSONObject(bestIdx).optString("slug")
+        if (slug.isBlank()) return@runCatching null
+
+        val streamUrlApi = "$base/api/stream?slug=${URLEncoder.encode(slug, "UTF-8")}&episode=${episode.number}&type=${audioMode.key}"
+        val streamRoot = JSONObject(getString(streamUrlApi))
+        val data = streamRoot.optJSONObject("data") ?: return@runCatching null
+        if (!streamRoot.optBoolean("ok", false)) return@runCatching null
+
+        val hlsUrl = data.optJSONObject("master")?.optString("proxy")?.takeIf { it.isNotBlank() }
+            ?: data.optJSONArray("sources")?.optJSONObject(0)?.optString("proxy")
+            ?: data.optJSONObject("master")?.optString("file")
+            ?: ""
+        if (hlsUrl.isBlank()) return@runCatching null
+
+        val captions = mutableListOf<CaptionTrack>()
+        data.optJSONArray("subtitles")?.let { subs ->
+            for (i in 0 until subs.length()) {
+                val s = subs.getJSONObject(i)
+                val kind = s.optString("kind")
+                val url = s.optString("proxy").ifBlank { s.optString("file") }
+                if (url.isNotBlank() && !kind.equals("thumbnails", true)) {
+                    captions += CaptionTrack(
+                        label = s.optString("label", "English"),
+                        url = url,
+                        language = s.optString("label", "en").take(2).lowercase(),
+                        mimeType = if (url.contains(".srt", true)) "application/x-subrip" else "text/vtt",
+                    )
                 }
             }
-            null
-        }.getOrNull()
-    }
+        }
+
+        // Inline intro/outro skip markers directly from stream response
+        val skips = mutableListOf<SkipInterval>()
+        data.optJSONObject("skip")?.let { skipObj ->
+            skipObj.optJSONObject("intro")?.let { intro ->
+                val s = intro.optDouble("start", -1.0)
+                val e = intro.optDouble("end", -1.0)
+                if (s >= 0 && e > s) skips += SkipInterval("Opening", s, e)
+            }
+            skipObj.optJSONObject("outro")?.let { outro ->
+                val s = outro.optDouble("start", -1.0)
+                val e = outro.optDouble("end", -1.0)
+                if (s >= 0 && e > s) skips += SkipInterval("Ending", s, e)
+            }
+        }
+
+        val serverName = data.optJSONObject("server")?.optString("name")?.takeIf { it.isNotBlank() } ?: "KuroFlow Built-in"
+        PlaybackRequest(
+            anime = anime,
+            episodeNumber = episode.number,
+            episodeTitle = episode.title,
+            streamUrl = hlsUrl,
+            audioMode = audioMode,
+            captions = captions,
+            skipIntervals = skips,
+            startPositionMs = startPosMs,
+            sourceName = "${audioMode.label} · $serverName",
+        )
+    }.getOrNull()
+
+    /**
+     * Built-in adapter for `ryanwtf7/hianime-api` (`/api/v2/hianime/...`).
+     */
+    private fun resolveViaHiAnime(
+        anime: AnimeItem,
+        episode: EpisodeInfo,
+        audioMode: AudioMode,
+        startPosMs: Long,
+    ): PlaybackRequest? = runCatching {
+        val base = prefs.hianimeApiBaseUrl
+        if (base.isBlank()) return@runCatching null
+
+        val q = URLEncoder.encode(anime.title, "UTF-8")
+        val searchJson = JSONObject(getString("$base/api/v2/hianime/search?q=$q"))
+        val animes = searchJson.optJSONObject("data")?.optJSONArray("animes") ?: return@runCatching null
+        if (animes.length() == 0) return@runCatching null
+
+        var bestId = animes.getJSONObject(0).optString("id")
+        var bestDist = Int.MAX_VALUE
+        val targetNorm = normalizeTitle(anime.title)
+        for (i in 0 until animes.length()) {
+            val a = animes.getJSONObject(i)
+            val dist = levenshtein(targetNorm, normalizeTitle(a.optString("name")))
+            if (dist < bestDist) {
+                bestDist = dist
+                bestId = a.optString("id")
+            }
+        }
+        if (bestId.isBlank()) return@runCatching null
+
+        val epsJson = JSONObject(getString("$base/api/v2/hianime/anime/$bestId/episodes"))
+        val epsArr = epsJson.optJSONObject("data")?.optJSONArray("episodes") ?: return@runCatching null
+        var epId = ""
+        for (i in 0 until epsArr.length()) {
+            val e = epsArr.getJSONObject(i)
+            if (e.optInt("number", -1) == episode.number) {
+                epId = e.optString("episodeId")
+                break
+            }
+        }
+        if (epId.isBlank()) return@runCatching null
+
+        val srcJson = JSONObject(
+            getString("$base/api/v2/hianime/episode/sources?animeEpisodeId=${URLEncoder.encode(epId, "UTF-8")}&server=hd-1&category=${audioMode.key}")
+        )
+        val data = srcJson.optJSONObject("data") ?: return@runCatching null
+        val sources = data.optJSONArray("sources") ?: return@runCatching null
+        if (sources.length() == 0) return@runCatching null
+        val hlsUrl = sources.getJSONObject(0).optString("url")
+        if (hlsUrl.isBlank()) return@runCatching null
+
+        val captions = mutableListOf<CaptionTrack>()
+        data.optJSONArray("tracks")?.let { tracks ->
+            for (i in 0 until tracks.length()) {
+                val t = tracks.getJSONObject(i)
+                val url = t.optString("file")
+                if (url.isNotBlank() && !t.optString("kind").equals("thumbnails", true)) {
+                    captions += CaptionTrack(
+                        label = t.optString("label", "English"),
+                        url = url,
+                        language = t.optString("label", "en").take(2).lowercase(),
+                    )
+                }
+            }
+        }
+
+        val skips = mutableListOf<SkipInterval>()
+        data.optJSONObject("intro")?.let { i ->
+            val s = i.optDouble("start", -1.0); val e = i.optDouble("end", -1.0)
+            if (s >= 0 && e > s) skips += SkipInterval("Opening", s, e)
+        }
+        data.optJSONObject("outro")?.let { o ->
+            val s = o.optDouble("start", -1.0); val e = o.optDouble("end", -1.0)
+            if (s >= 0 && e > s) skips += SkipInterval("Ending", s, e)
+        }
+
+        PlaybackRequest(
+            anime = anime,
+            episodeNumber = episode.number,
+            episodeTitle = episode.title,
+            streamUrl = hlsUrl,
+            audioMode = audioMode,
+            captions = captions,
+            skipIntervals = skips,
+            startPositionMs = startPosMs,
+            sourceName = "${audioMode.label} · HiAnime HD-1",
+            referer = data.optJSONObject("headers")?.optString("Referer")?.takeIf { it.isNotBlank() },
+        )
+    }.getOrNull()
 
     fun getCachedAnime(): List<AnimeItem> = db.getCachedAnime()
     fun searchLocal(query: String): List<AnimeItem> = db.searchLocal(query)
@@ -248,6 +392,27 @@ class AnimeRepository(
     fun toggleSaved(anime: AnimeItem): Boolean = db.toggleSaved(anime)
     fun getSavedAnime(): List<AnimeItem> = db.getSavedAnime()
     fun clearCache() = db.clearCache()
+
+    private fun normalizeTitle(s: String): String =
+        s.lowercase().replace(Regex("[^a-z0-9]"), "")
+
+    /** Classic Levenshtein distance for best-match title selection across providers. */
+    private fun levenshtein(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val prev = IntArray(b.length + 1) { it }
+        val curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                curr[j] = minOf(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost)
+            }
+            System.arraycopy(curr, 0, prev, 0, b.length + 1)
+        }
+        return prev[b.length]
+    }
 
     private fun parseAniListPageFallback(raw: String): List<AnimeItem> {
         val media = JSONObject(raw)
@@ -349,7 +514,7 @@ class AnimeRepository(
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "KuroFlow/0.3 (Android; Complexity Ecosystem)")
+            setRequestProperty("User-Agent", "KuroFlow/0.5 (Android; Complexity Ecosystem)")
         }
         try {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
@@ -363,10 +528,10 @@ class AnimeRepository(
     private fun getString(urlStr: String): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 8000
-            readTimeout = 12000
+            connectTimeout = 9000
+            readTimeout = 15000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "KuroFlow/0.3 (Android; Complexity Ecosystem)")
+            setRequestProperty("User-Agent", "KuroFlow/0.5 (Android; Complexity Ecosystem)")
         }
         try {
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

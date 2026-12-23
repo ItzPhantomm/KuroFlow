@@ -189,7 +189,11 @@ fun SettingsScreen(
     gradientAngle: Float,
     autoSkip: Boolean,
     autoNext: Boolean,
+    preferredProvider: String,
     sourceApiBaseUrl: String,
+    hianimeApiBaseUrl: String,
+    providerStatusText: String,
+    updateStatusText: String,
     onChangeThemeMode: (String) -> Unit,
     onChangeCustomPrimary: (Long) -> Unit,
     onChangeCustomSecondary: (Long) -> Unit,
@@ -199,7 +203,11 @@ fun SettingsScreen(
     onChangeGradientAngle: (Float) -> Unit,
     onToggleAutoSkip: (Boolean) -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
+    onChangePreferredProvider: (String) -> Unit,
     onChangeSourceApiBaseUrl: (String) -> Unit,
+    onChangeHianimeApiBaseUrl: (String) -> Unit,
+    onPingProvider: () -> Unit,
+    onCheckUpdate: () -> Unit,
     onClearCache: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -379,27 +387,77 @@ fun SettingsScreen(
             }
         }
 
-        // Source API Endpoint (AniDash / Consumet-compatible JSON resolver)
+        // Multi-Provider Built-in Source Engine (Jinx + HiAnime API + Levenshtein matching)
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Streaming Source API", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Optional AniDash / Consumet-compatible base URL for episode stream resolution. Episode metadata & thumbnails load directly from Ani.Zip.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Built-in Source Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = onPingProvider) { Text("Test ping") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("auto" to "Auto", "jinx" to "KuroFlow API", "hianime" to "HiAnime API").forEach { (key, label) ->
+                            FilterChip(
+                                selected = preferredProvider == key,
+                                onClick = { onChangePreferredProvider(key) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    if (providerStatusText.isNotBlank()) {
+                        Text(
+                            text = providerStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     OutlinedTextField(
                         value = sourceApiBaseUrl,
                         onValueChange = onChangeSourceApiBaseUrl,
-                        label = { Text("https://your-instance.example") },
+                        label = { Text("Primary KuroFlow/Jinx API URL") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    OutlinedTextField(
+                        value = hianimeApiBaseUrl,
+                        onValueChange = onChangeHianimeApiBaseUrl,
+                        label = { Text("Fallback ryanwtf7/hianime-api URL (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        // Updates
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("App Updates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            updateStatusText.ifBlank { "v0.5.0 · GitHub Releases" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = onCheckUpdate) { Text("Check") }
                 }
             }
         }

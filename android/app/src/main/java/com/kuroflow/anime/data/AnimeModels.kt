@@ -104,6 +104,7 @@ data class PlaybackRequest(
     val streamUrl: String,
     val audioMode: AudioMode = AudioMode.SUB,
     val captions: List<CaptionTrack> = emptyList(),
+    val skipIntervals: List<SkipInterval> = emptyList(),
     val startPositionMs: Long = 0L,
     val sourceName: String = "Direct Stream",
     val referer: String? = null,

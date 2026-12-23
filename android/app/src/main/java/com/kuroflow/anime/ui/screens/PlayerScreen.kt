@@ -45,7 +45,7 @@ import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -360,7 +360,7 @@ fun PlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = if (hudKind == "bright") Icons.Rounded.Brightness6 else Icons.Rounded.VolumeUp,
+                        imageVector = if (hudKind == "bright") Icons.Rounded.Brightness6 else Icons.AutoMirrored.Rounded.VolumeUp,
                         contentDescription = null,
                         tint = Color.White,
                     )
