@@ -4,7 +4,8 @@ import androidx.compose.runtime.Immutable
 
 enum class AudioMode(val key: String, val label: String) {
     SUB("sub", "Sub"),
-    DUB("dub", "Dub"),
+    DUB("dub", "English Dub"),
+    HINDI("hindi", "Hindi Dub"),
 }
 
 @Immutable
@@ -53,6 +54,7 @@ data class CaptionTrack(
     val url: String,
     val language: String = "en",
     val mimeType: String = "text/vtt",
+    val isDefault: Boolean = false,
 )
 
 @Immutable

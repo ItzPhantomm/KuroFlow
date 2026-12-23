@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.Color as AndroidColor
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.util.Rational
@@ -16,6 +18,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -25,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +76,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -126,16 +132,26 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.kuroflow.anime.data.AudioMode
 import com.kuroflow.anime.data.EpisodeInfo
 import com.kuroflow.anime.data.PlaybackRequest
 import com.kuroflow.anime.data.SkipInterval
 import com.kuroflow.anime.ui.components.LoadingArrowIndicator
+import com.kuroflow.anime.ui.components.springClickable
+import com.kuroflow.anime.ui.components.springPress
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -149,6 +165,11 @@ private val CAPTION_SIZES = listOf(
     0.85f to "Small",
     1.0f to "Normal",
     1.25f to "Large",
+)
+private val CAPTION_STYLES = listOf(
+    "outline" to "Crisp Outline",
+    "box" to "Translucent Box",
+    "shadow" to "Soft Shadow",
 )
 
 private data class TrackOption(
@@ -166,6 +187,7 @@ fun PlayerScreen(
     autoSkip: Boolean,
     autoNext: Boolean,
     captionSizeScale: Float,
+    captionStyle: String,
     hasPrevEpisode: Boolean,
     hasNextEpisode: Boolean,
     onPrevEpisode: () -> Unit,
@@ -175,6 +197,7 @@ fun PlayerScreen(
     onToggleAutoSkip: (Boolean) -> Unit,
     onToggleAutoNext: (Boolean) -> Unit,
     onChangeCaptionSize: (Float) -> Unit,
+    onChangeCaptionStyle: (String) -> Unit,
     onMinimize: (positionMs: Long, durationMs: Long) -> Unit,
     onProgressSave: (positionMs: Long, durationMs: Long) -> Unit,
     onBack: () -> Unit,
@@ -208,17 +231,21 @@ fun PlayerScreen(
             setAllowCrossProtocolRedirects(true)
             setConnectTimeoutMs(15_000)
             setReadTimeoutMs(20_000)
-            setUserAgent("KuroFlow/1.0 (Android; Complexity Ecosystem)")
+            setUserAgent("KuroFlow/1.1 (Android; Complexity Ecosystem)")
             request.referer?.let { setDefaultRequestProperties(mapOf("Referer" to it)) }
         }
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
 
-        val subtitleConfigs = request.captions.map { cap ->
+        // Only mark the true default / English track as SELECTION_FLAG_DEFAULT
+        val defaultIdx = request.captions.indexOfFirst { it.isDefault }
+            .takeIf { it >= 0 }
+            ?: request.captions.indexOfFirst { it.language.startsWith("en", true) }
+        val subtitleConfigs = request.captions.mapIndexed { idx, cap ->
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(cap.url))
                 .setMimeType(cap.mimeType)
                 .setLanguage(cap.language)
                 .setLabel(cap.label)
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .setSelectionFlags(if (idx == defaultIdx) C.SELECTION_FLAG_DEFAULT else 0)
                 .build()
         }
 
@@ -234,17 +261,43 @@ fun PlayerScreen(
         if (isHls) {
             mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
+        val mediaItem = mediaItemBuilder.build()
 
-        ExoPlayer.Builder(context)
+        val player = ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
-            .apply {
-                setMediaItem(mediaItemBuilder.build())
-                if (request.startPositionMs > 0L) seekTo(request.startPositionMs)
-                playWhenReady = true
-                prepare()
+
+        if (isHls) {
+            val extractorFactory = DefaultHlsExtractorFactory(
+                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
+                true,
+            )
+            val hlsSource: MediaSource = HlsMediaSource.Factory(dataSourceFactory)
+                .setExtractorFactory(extractorFactory)
+                .setAllowChunklessPreparation(false)
+                .createMediaSource(mediaItem)
+            if (subtitleConfigs.isNotEmpty()) {
+                val subSources = subtitleConfigs.map { cfg ->
+                    SingleSampleMediaSource.Factory(dataSourceFactory)
+                        .setTreatLoadErrorsAsEndOfStream(true)
+                        .createMediaSource(cfg, C.TIME_UNSET)
+                }
+                player.setMediaSource(MergingMediaSource(hlsSource, *subSources.toTypedArray()))
+            } else {
+                player.setMediaSource(hlsSource)
             }
+        } else {
+            val progressiveSource = DefaultMediaSourceFactory(dataSourceFactory)
+                .createMediaSource(mediaItem)
+            player.setMediaSource(progressiveSource)
+        }
+
+        player.apply {
+            if (request.startPositionMs > 0L) seekTo(request.startPositionMs)
+            playWhenReady = true
+            prepare()
+        }
     }
 
     var isPlaying by remember { mutableStateOf(true) }
@@ -269,19 +322,23 @@ fun PlayerScreen(
     var videoTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
     var captionTracks by remember { mutableStateOf<List<TrackOption>>(emptyList()) }
     var selectedQuality by remember { mutableStateOf("Auto") }
-    var selectedCaption by remember { mutableStateOf("Auto") }
+    var selectedCaption by remember(request.streamUrl) {
+        mutableStateOf(
+            request.captions.firstOrNull { it.isDefault }?.label
+                ?: request.captions.firstOrNull { it.language.startsWith("en", true) }?.label
+                ?: if (request.captions.isEmpty()) "Off" else "Auto"
+        )
+    }
 
     val activeSkip = remember(positionMs, skipIntervals) {
         val sec = positionMs / 1000.0
         skipIntervals.firstOrNull { it.contains(sec) }
     }
 
-    // Skip button auto-dismiss after 5 seconds so distractions don't linger
+    // Skip pill shows ONLY when controls & menus are hidden, animates in smoothly, and auto-dismisses after 5s
     var skipPillVisible by remember { mutableStateOf(false) }
-    var skipRevealToken by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(activeSkip?.startSec, autoSkip, skipRevealToken) {
-        if (activeSkip != null && !autoSkip) {
+    LaunchedEffect(activeSkip?.startSec, autoSkip, controlsVisible, showSettingsPanel, showEpisodesPanel) {
+        if (activeSkip != null && !autoSkip && !controlsVisible && !showSettingsPanel && !showEpisodesPanel) {
             skipPillVisible = true
             delay(5000)
             skipPillVisible = false
@@ -390,7 +447,7 @@ fun PlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(isLocked, isInPip, activeSkip?.startSec) {
+            .pointerInput(isLocked, isInPip) {
                 if (isInPip) return@pointerInput
                 detectTapGestures(
                     onTap = {
@@ -400,12 +457,7 @@ fun PlayerScreen(
                                 settingsPage = "main"
                             }
                             showEpisodesPanel -> showEpisodesPanel = false
-                            else -> {
-                                controlsVisible = !controlsVisible
-                                if (activeSkip != null && !autoSkip) {
-                                    skipRevealToken++
-                                }
-                            }
+                            else -> controlsVisible = !controlsVisible
                         }
                     },
                     onDoubleTap = { offset ->
@@ -450,7 +502,7 @@ fun PlayerScreen(
                     useController = false
                     player = exoPlayer
                     resizeMode = RESIZE_MODES[resizeIndex].first
-                    subtitleView?.setFractionalTextSize(0.0533f * captionSizeScale)
+                    applySubtitleStyling(this, captionSizeScale, captionStyle, controlsVisible)
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -460,7 +512,7 @@ fun PlayerScreen(
             update = { view ->
                 view.player = exoPlayer
                 view.resizeMode = RESIZE_MODES[resizeIndex].first
-                view.subtitleView?.setFractionalTextSize(0.0533f * captionSizeScale)
+                applySubtitleStyling(view, captionSizeScale, captionStyle, controlsVisible)
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -468,18 +520,18 @@ fun PlayerScreen(
         // Buffering animated rotating arrow loader
         AnimatedVisibility(
             visible = isBuffering && playerError == null && !isInPip,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn() + scaleIn(initialScale = 0.82f),
+            exit = fadeOut() + scaleOut(targetScale = 0.82f),
             modifier = Modifier.align(Alignment.Center),
         ) {
             LoadingArrowIndicator(sizeDp = 54.dp, color = Color.White)
         }
 
-        // Clean in-player error recovery overlay (never a frozen black screen)
+        // Clean in-player error recovery overlay
         AnimatedVisibility(
             visible = playerError != null && !isInPip,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn() + scaleIn(initialScale = 0.92f),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f),
             modifier = Modifier.align(Alignment.Center),
         ) {
             Surface(
@@ -512,20 +564,28 @@ fun PlayerScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val retryInteraction = remember { MutableInteractionSource() }
                         Button(
                             onClick = {
                                 playerError = null
                                 isBuffering = true
                                 retryToken++
                             },
+                            interactionSource = retryInteraction,
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF111111)),
+                            modifier = Modifier.springPress(retryInteraction, 0.94f),
                         ) {
                             Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Retry")
                         }
                         val otherMode = if (request.audioMode == AudioMode.SUB) AudioMode.DUB else AudioMode.SUB
-                        OutlinedButton(onClick = { onSwitchAudioMode(otherMode) }) {
+                        val switchInteraction = remember { MutableInteractionSource() }
+                        OutlinedButton(
+                            onClick = { onSwitchAudioMode(otherMode) },
+                            interactionSource = switchInteraction,
+                            modifier = Modifier.springPress(switchInteraction, 0.94f),
+                        ) {
                             Text("Try ${otherMode.label}", color = Color.White)
                         }
                     }
@@ -533,9 +593,8 @@ fun PlayerScreen(
             }
         }
 
-        // Clean PiP hides all overlays automatically
         if (!isInPip) {
-            // Directional double-tap seek indicator (left or right side)
+            // Directional double-tap seek indicator
             val seekScale by animateFloatAsState(
                 targetValue = if (seekSide != null) 1f else 0.78f,
                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
@@ -591,8 +650,8 @@ fun PlayerScreen(
             // Gesture brightness / volume HUD
             AnimatedVisibility(
                 visible = hudLabel != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn() + scaleIn(initialScale = 0.88f),
+                exit = fadeOut() + scaleOut(targetScale = 0.88f),
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.72f)) {
@@ -611,7 +670,7 @@ fun PlayerScreen(
                 }
             }
 
-            // Ultra-clean Google TV style controls overlay
+            // Clean Google TV controls overlay with micro-animations on every button
             AnimatedVisibility(
                 visible = controlsVisible && !showSettingsPanel && !showEpisodesPanel && playerError == null,
                 enter = fadeIn(),
@@ -620,15 +679,18 @@ fun PlayerScreen(
             ) {
                 if (isLocked) {
                     Box(modifier = Modifier.fillMaxSize()) {
+                        val lockSrc = remember { MutableInteractionSource() }
                         FilledIconButton(
                             onClick = { isLocked = false },
+                            interactionSource = lockSrc,
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = Color.Black.copy(alpha = 0.65f),
                                 contentColor = Color.White,
                             ),
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
-                                .padding(end = 24.dp),
+                                .padding(end = 24.dp)
+                                .springPress(lockSrc),
                         ) {
                             Icon(Icons.Rounded.Lock, contentDescription = "Unlock")
                         }
@@ -646,7 +708,7 @@ fun PlayerScreen(
                                 )
                             ),
                     ) {
-                        // Clean Top Bar: Back · Title · Minimize · PiP · Settings Gear
+                        // Top Bar
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -655,7 +717,7 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            IconButton(onClick = onBack) {
+                            SpringIconButton(onClick = onBack) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
                             }
                             Column(modifier = Modifier.weight(1f)) {
@@ -675,10 +737,10 @@ fun PlayerScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            IconButton(onClick = { onMinimize(positionMs, durationMs) }) {
+                            SpringIconButton(onClick = { onMinimize(positionMs, durationMs) }) {
                                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Mini-player", tint = Color.White)
                             }
-                            IconButton(
+                            SpringIconButton(
                                 onClick = {
                                     val params = PictureInPictureParams.Builder()
                                         .setAspectRatio(Rational(16, 9))
@@ -688,7 +750,7 @@ fun PlayerScreen(
                             ) {
                                 Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White)
                             }
-                            IconButton(onClick = {
+                            SpringIconButton(onClick = {
                                 settingsPage = "main"
                                 showSettingsPanel = true
                             }) {
@@ -702,7 +764,7 @@ fun PlayerScreen(
                             horizontalArrangement = Arrangement.spacedBy(20.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(onClick = onPrevEpisode, enabled = hasPrevEpisode) {
+                            SpringIconButton(onClick = onPrevEpisode, enabled = hasPrevEpisode) {
                                 Icon(
                                     Icons.Rounded.SkipPrevious,
                                     contentDescription = "Previous",
@@ -710,34 +772,47 @@ fun PlayerScreen(
                                     modifier = Modifier.size(32.dp),
                                 )
                             }
-                            IconButton(onClick = {
+                            SpringIconButton(onClick = {
                                 exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
                                 seekSide = "back"
                             }) {
                                 Icon(Icons.Rounded.Replay10, contentDescription = "Back 10s", tint = Color.White, modifier = Modifier.size(34.dp))
                             }
                             if (!isBuffering) {
+                                val playSrc = remember { MutableInteractionSource() }
                                 FilledIconButton(
                                     onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                    interactionSource = playSrc,
                                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White, contentColor = Color(0xFF111111)),
-                                    modifier = Modifier.size(68.dp),
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .springPress(playSrc, 0.9f),
                                 ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (isPlaying) "Pause" else "Play",
-                                        modifier = Modifier.size(38.dp),
-                                    )
+                                    AnimatedContent(
+                                        targetState = isPlaying,
+                                        transitionSpec = {
+                                            (scaleIn(initialScale = 0.7f) + fadeIn())
+                                                .togetherWith(scaleOut(targetScale = 0.7f) + fadeOut())
+                                        },
+                                        label = "play-pause-morph",
+                                    ) { playing ->
+                                        Icon(
+                                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (playing) "Pause" else "Play",
+                                            modifier = Modifier.size(38.dp),
+                                        )
+                                    }
                                 }
                             } else {
                                 Spacer(Modifier.size(68.dp))
                             }
-                            IconButton(onClick = {
+                            SpringIconButton(onClick = {
                                 exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L)
                                 seekSide = "fwd"
                             }) {
                                 Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(34.dp))
                             }
-                            IconButton(onClick = onNextEpisode, enabled = hasNextEpisode) {
+                            SpringIconButton(onClick = onNextEpisode, enabled = hasNextEpisode) {
                                 Icon(
                                     Icons.Rounded.SkipNext,
                                     contentDescription = "Next",
@@ -747,7 +822,7 @@ fun PlayerScreen(
                             }
                         }
 
-                        // Minimal Bottom Bar: Scrubber + time + Episodes button + Lock
+                        // Minimal Bottom Bar
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -781,12 +856,17 @@ fun PlayerScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { showEpisodesPanel = true }) {
+                                    val epBtnSrc = remember { MutableInteractionSource() }
+                                    TextButton(
+                                        onClick = { showEpisodesPanel = true },
+                                        interactionSource = epBtnSrc,
+                                        modifier = Modifier.springPress(epBtnSrc, 0.93f),
+                                    ) {
                                         Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, null, tint = Color.White, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Episodes", color = Color.White, style = MaterialTheme.typography.labelSmall)
                                     }
-                                    IconButton(onClick = { isLocked = true }) {
+                                    SpringIconButton(onClick = { isLocked = true }) {
                                         Icon(Icons.Rounded.LockOpen, contentDescription = "Lock", tint = Color.White, modifier = Modifier.size(20.dp))
                                     }
                                 }
@@ -796,24 +876,29 @@ fun PlayerScreen(
                 }
             }
 
-            // AniSkip floating pill — animated entrance + 5s auto-dismiss (tap screen to bring back)
+            // Skip pill — hides immediately when controls/menus appear, arrives with crisp spring slide+scale, auto-dismisses after 5s
             AnimatedVisibility(
-                visible = skipPillVisible && activeSkip != null && !autoSkip && !isLocked && !showSettingsPanel && !showEpisodesPanel,
-                enter = slideInVertically(spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
-                exit = slideOutHorizontally { it / 2 } + fadeOut(),
+                visible = skipPillVisible && activeSkip != null && !autoSkip && !isLocked && !controlsVisible && !showSettingsPanel && !showEpisodesPanel && playerError == null,
+                enter = slideInHorizontally(spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow)) { it } +
+                    scaleIn(initialScale = 0.85f, animationSpec = spring(dampingRatio = 0.65f)) +
+                    fadeIn(),
+                exit = slideOutHorizontally { it / 2 } + scaleOut(targetScale = 0.9f) + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp, bottom = 84.dp),
+                    .padding(end = 24.dp, bottom = 52.dp),
             ) {
                 activeSkip?.let { skip ->
+                    val skipSrc = remember { MutableInteractionSource() }
                     Button(
                         onClick = {
                             skipPillVisible = false
                             exoPlayer.seekTo((skip.endSec * 1000.0).toLong())
                         },
+                        interactionSource = skipSrc,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF111111)),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 8.dp),
+                        modifier = Modifier.springPress(skipSrc, 0.92f),
                     ) {
                         Text(skip.pillLabel, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.width(4.dp))
@@ -822,7 +907,7 @@ fun PlayerScreen(
                 }
             }
 
-            // Rich, icon-driven Settings Side Panel with animated sub-pages (YouTube / Google TV style)
+            // Rich, icon-driven Settings Side Panel with animated sub-pages
             AnimatedVisibility(
                 visible = showSettingsPanel,
                 enter = slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
@@ -861,7 +946,7 @@ fun PlayerScreen(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (page != "main") {
-                                        IconButton(onClick = { settingsPage = "main" }) {
+                                        SpringIconButton(onClick = { settingsPage = "main" }) {
                                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
                                         }
                                     }
@@ -871,6 +956,7 @@ fun PlayerScreen(
                                             "audio" -> "Audio Track"
                                             "captions" -> "Captions"
                                             "caption_size" -> "Caption Size"
+                                            "caption_style" -> "Caption Style"
                                             "speed" -> "Playback Speed"
                                             "aspect" -> "Aspect Ratio"
                                             else -> "Playback Settings"
@@ -880,7 +966,7 @@ fun PlayerScreen(
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
-                                IconButton(onClick = {
+                                SpringIconButton(onClick = {
                                     showSettingsPanel = false
                                     settingsPage = "main"
                                 }) {
@@ -898,6 +984,11 @@ fun PlayerScreen(
                                         "Caption size",
                                         CAPTION_SIZES.firstOrNull { kotlin.math.abs(it.first - captionSizeScale) < 0.05f }?.second ?: "Normal",
                                     ) { settingsPage = "caption_size" }
+                                    SettingsMenuRow(
+                                        Icons.Rounded.Style,
+                                        "Caption style",
+                                        CAPTION_STYLES.firstOrNull { it.first == captionStyle }?.second ?: "Crisp Outline",
+                                    ) { settingsPage = "caption_style" }
                                     SettingsMenuRow(Icons.Rounded.Speed, "Playback speed", "${SPEEDS[speedIndex]}x") { settingsPage = "speed" }
                                     SettingsMenuRow(Icons.Rounded.AspectRatio, "Aspect ratio", RESIZE_MODES[resizeIndex].second) { settingsPage = "aspect" }
 
@@ -959,7 +1050,11 @@ fun PlayerScreen(
                                 "audio" -> {
                                     AudioMode.entries.forEach { mode ->
                                         SettingsOptionRow(
-                                            label = if (mode == AudioMode.SUB) "Japanese (Sub)" else "English (Dub)",
+                                            label = when (mode) {
+                                                AudioMode.SUB -> "Japanese (Sub)"
+                                                AudioMode.DUB -> "English (Dub)"
+                                                AudioMode.HINDI -> "Hindi (Dub)"
+                                            },
                                             selected = request.audioMode == mode,
                                         ) {
                                             showSettingsPanel = false
@@ -999,6 +1094,15 @@ fun PlayerScreen(
                                     }
                                 }
 
+                                "caption_style" -> {
+                                    CAPTION_STYLES.forEach { (key, label) ->
+                                        SettingsOptionRow(label, captionStyle == key) {
+                                            onChangeCaptionStyle(key)
+                                            settingsPage = "main"
+                                        }
+                                    }
+                                }
+
                                 "speed" -> {
                                     SPEEDS.forEachIndexed { idx, spd ->
                                         SettingsOptionRow(if (spd == 1.0f) "Normal (1.0x)" else "${spd}x", speedIndex == idx) {
@@ -1023,7 +1127,7 @@ fun PlayerScreen(
                 }
             }
 
-            // Up Next / Episodes Drawer with real episode thumbnails
+            // Up Next / Episodes Drawer with real 16:9 episode thumbnails (no portrait distortion)
             AnimatedVisibility(
                 visible = showEpisodesPanel,
                 enter = slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it } + fadeIn(),
@@ -1044,20 +1148,21 @@ fun PlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("Up Next", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            IconButton(onClick = { showEpisodesPanel = false }) {
+                            SpringIconButton(onClick = { showEpisodesPanel = false }) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
                             }
                         }
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(episodes, key = { it.number }) { ep ->
                                 val isCurrent = ep.number == request.episodeNumber
+                                val thumbUrl = ep.thumbnailUrl ?: request.anime.bannerUrl
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
                                     else Color.White.copy(alpha = 0.06f),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
+                                        .springClickable(pressedScale = 0.96f) {
                                             showEpisodesPanel = false
                                             if (!isCurrent) onSelectEpisode(ep)
                                         },
@@ -1074,12 +1179,18 @@ fun PlayerScreen(
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(Color.White.copy(alpha = 0.08f)),
                                         ) {
-                                            AsyncImage(
-                                                model = ep.thumbnailUrl ?: request.anime.coverUrl,
-                                                contentDescription = ep.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize(),
-                                            )
+                                            if (!thumbUrl.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = ImageRequest.Builder(context)
+                                                        .data(thumbUrl)
+                                                        .crossfade(true)
+                                                        .addHeader("User-Agent", "KuroFlow/1.1 (Android; Complexity Ecosystem)")
+                                                        .build(),
+                                                    contentDescription = ep.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
                                                 color = Color.Black.copy(alpha = 0.72f),
@@ -1124,6 +1235,64 @@ fun PlayerScreen(
     }
 }
 
+@OptIn(UnstableApi::class)
+private fun applySubtitleStyling(
+    view: PlayerView,
+    sizeScale: Float,
+    styleKey: String,
+    controlsVisible: Boolean,
+) {
+    val subView = view.subtitleView ?: return
+    val boldSans = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    val style = when (styleKey) {
+        "box" -> CaptionStyleCompat(
+            AndroidColor.WHITE,
+            AndroidColor.argb(192, 10, 10, 16),
+            AndroidColor.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_NONE,
+            AndroidColor.TRANSPARENT,
+            boldSans,
+        )
+        "shadow" -> CaptionStyleCompat(
+            AndroidColor.WHITE,
+            AndroidColor.TRANSPARENT,
+            AndroidColor.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+            AndroidColor.BLACK,
+            boldSans,
+        )
+        else -> CaptionStyleCompat(
+            AndroidColor.WHITE,
+            AndroidColor.TRANSPARENT,
+            AndroidColor.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+            AndroidColor.BLACK,
+            boldSans,
+        )
+    }
+    subView.setApplyEmbeddedStyles(false)
+    subView.setApplyEmbeddedFontSizes(false)
+    subView.setStyle(style)
+    subView.setFractionalTextSize(0.056f * sizeScale)
+    subView.setBottomPaddingFraction(if (controlsVisible) 0.19f else 0.08f)
+}
+
+@Composable
+private fun SpringIconButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        modifier = Modifier.springPress(interactionSource, 0.88f),
+        content = content,
+    )
+}
+
 @Composable
 private fun SettingsMenuRow(
     icon: ImageVector,
@@ -1137,7 +1306,7 @@ private fun SettingsMenuRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+            .springClickable(pressedScale = 0.96f, onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
@@ -1164,7 +1333,7 @@ private fun SettingsOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+            .springClickable(pressedScale = 0.96f, onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),

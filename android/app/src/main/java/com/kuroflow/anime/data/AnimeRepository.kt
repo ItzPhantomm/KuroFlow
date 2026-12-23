@@ -120,7 +120,7 @@ class AnimeRepository(
             EpisodeInfo(
                 number = ep,
                 title = "Episode $ep",
-                thumbnailUrl = anime.bannerUrl ?: anime.coverUrl,
+                thumbnailUrl = anime.bannerUrl,
                 overview = "",
                 airDate = null,
             )
@@ -136,18 +136,18 @@ class AnimeRepository(
                 val num = k.toIntOrNull() ?: continue
                 val o = epsObj.optJSONObject(k) ?: continue
                 val titleObj = o.optJSONObject("title")
-                val title = titleObj?.optString("en")?.takeIf { it.isNotBlank() }
-                    ?: titleObj?.optString("x-jat")?.takeIf { it.isNotBlank() }
+                val title = titleObj?.optString("en")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: titleObj?.optString("x-jat")?.takeIf { it.isNotBlank() && it != "null" }
                     ?: "Episode $num"
+                val img = o.optString("image").takeIf { it.isNotBlank() && it != "null" && it.startsWith("http") }
+                    ?: o.optString("thumbnail").takeIf { it.isNotBlank() && it != "null" && it.startsWith("http") }
+                    ?: anime.bannerUrl
                 list += EpisodeInfo(
                     number = num,
                     title = title,
-                    thumbnailUrl = o.optString("image").takeIf { it.isNotBlank() }
-                        ?: o.optString("thumbnail").takeIf { it.isNotBlank() }
-                        ?: anime.bannerUrl
-                        ?: anime.coverUrl,
-                    overview = o.optString("overview", ""),
-                    airDate = o.optString("airDateUtc").take(10).takeIf { it.isNotBlank() },
+                    thumbnailUrl = img,
+                    overview = o.optString("overview", "").takeUnless { it == "null" }.orEmpty(),
+                    airDate = o.optString("airDateUtc").take(10).takeIf { it.isNotBlank() && it != "null" },
                 )
             }
             if (list.isEmpty()) fallback else list.sortedBy { it.number }
@@ -238,8 +238,11 @@ class AnimeRepository(
 
         for (provider in order) {
             val result = when (provider) {
-                "builtin" -> resolveViaJinx(prefs.builtInApiBaseUrl, "Built-in", anime, episode, audioMode, startPosMs)
-                "allanime" -> resolveViaAllAnime(anime, episode, audioMode, startPosMs)
+                "builtin" -> when (audioMode) {
+                    AudioMode.HINDI -> resolveViaJinxHindi(prefs.builtInApiBaseUrl, "Built-in Hindi", anime, episode, startPosMs)
+                    else -> resolveViaJinx(prefs.builtInApiBaseUrl, "Built-in", anime, episode, audioMode, startPosMs)
+                }
+                "allanime" -> if (audioMode == AudioMode.HINDI) null else resolveViaAllAnime(anime, episode, audioMode, startPosMs)
                 else -> null
             }
             if (result != null) {
@@ -270,8 +273,61 @@ class AnimeRepository(
     ): PlaybackRequest? = when (ep.type) {
         "hianime" -> resolveViaHiAnime(ep.baseUrl, ep.name, anime, episode, audioMode, startPosMs)
         "consumet" -> resolveViaConsumet(ep.baseUrl, ep.name, anime, episode, audioMode, startPosMs)
-        else -> resolveViaJinx(ep.baseUrl, ep.name, anime, episode, audioMode, startPosMs)
+        else -> if (audioMode == AudioMode.HINDI) {
+            resolveViaJinxHindi(ep.baseUrl, ep.name, anime, episode, startPosMs)
+        } else {
+            resolveViaJinx(ep.baseUrl, ep.name, anime, episode, audioMode, startPosMs)
+        }
     }
+
+    /**
+     * Searches Jinx-compatible providers for a Hindi-dubbed listing (e.g. "Naruto Hindi").
+     */
+    private fun resolveViaJinxHindi(
+        base: String,
+        providerLabel: String,
+        anime: AnimeItem,
+        episode: EpisodeInfo,
+        startPosMs: Long,
+    ): PlaybackRequest? = runCatching {
+        val queries = listOf("${anime.title} hindi", "${anime.title} hindi dub")
+        for (rawQ in queries) {
+            val q = URLEncoder.encode(rawQ, "UTF-8")
+            val searchRoot = JSONObject(getString("$base/api/search?q=$q"))
+            if (!searchRoot.optBoolean("ok", false)) continue
+            val results = searchRoot.optJSONObject("data")?.optJSONArray("results") ?: continue
+            var matchedSlug = ""
+            for (i in 0 until results.length()) {
+                val item = results.getJSONObject(i)
+                val t = item.optString("title").lowercase()
+                if (t.contains("hindi")) {
+                    matchedSlug = item.optString("slug")
+                    break
+                }
+            }
+            if (matchedSlug.isBlank()) continue
+            val streamRoot = JSONObject(getString("$base/api/stream?slug=${URLEncoder.encode(matchedSlug, "UTF-8")}&episode=${episode.number}&type=dub"))
+            val data = streamRoot.optJSONObject("data") ?: continue
+            if (!streamRoot.optBoolean("ok", false)) continue
+            val hlsUrl = data.optJSONObject("master")?.optString("proxy")?.takeIf { it.isNotBlank() }
+                ?: data.optJSONArray("sources")?.optJSONObject(0)?.optString("proxy")
+                ?: data.optJSONObject("master")?.optString("file")
+                ?: ""
+            if (hlsUrl.isNotBlank()) {
+                return@runCatching PlaybackRequest(
+                    anime = anime,
+                    episodeNumber = episode.number,
+                    episodeTitle = episode.title,
+                    streamUrl = hlsUrl,
+                    audioMode = AudioMode.HINDI,
+                    skipIntervals = parseSkipObject(data.optJSONObject("skip")),
+                    startPositionMs = startPosMs,
+                    sourceName = "Hindi Dub · $providerLabel",
+                )
+            }
+        }
+        null
+    }.getOrNull()
 
     /** Quietly warms the next episode in the cache while watching. */
     suspend fun prefetchNextEpisode(anime: AnimeItem, nextEpisode: EpisodeInfo, audioMode: AudioMode) {
@@ -303,6 +359,14 @@ class AnimeRepository(
         val data = streamRoot.optJSONObject("data") ?: return@runCatching null
         if (!streamRoot.optBoolean("ok", false)) return@runCatching null
 
+        // Do not silently lie if the server fell back to Japanese when Dub was requested
+        val epObj = data.optJSONObject("episode")
+        val serverType = data.optJSONObject("server")?.optString("type")?.lowercase().orEmpty()
+        if (audioMode == AudioMode.DUB) {
+            if (epObj != null && epObj.has("dub") && !epObj.optBoolean("dub", true)) return@runCatching null
+            if (serverType.isNotBlank() && serverType != "dub") return@runCatching null
+        }
+
         val hlsUrl = data.optJSONObject("master")?.optString("proxy")?.takeIf { it.isNotBlank() }
             ?: data.optJSONArray("sources")?.optJSONObject(0)?.optString("proxy")
             ?: data.optJSONObject("master")?.optString("file")
@@ -316,15 +380,19 @@ class AnimeRepository(
                 val kind = s.optString("kind")
                 val url = s.optString("proxy").ifBlank { s.optString("file") }
                 if (url.isNotBlank() && !kind.equals("thumbnails", true)) {
+                    val label = s.optString("label", "English").ifBlank { "English" }
+                    val isDef = s.optBoolean("default", false) || label.startsWith("english", true)
                     captions += CaptionTrack(
-                        label = s.optString("label", "English"),
+                        label = label,
                         url = url,
-                        language = s.optString("label", "en").take(2).lowercase(),
+                        language = label.take(2).lowercase(),
                         mimeType = if (url.contains(".srt", true)) "application/x-subrip" else "text/vtt",
+                        isDefault = isDef,
                     )
                 }
             }
         }
+        val sortedCaptions = captions.sortedByDescending { it.isDefault }
 
         val skips = parseSkipObject(data.optJSONObject("skip"))
         val serverName = data.optJSONObject("server")?.optString("name")?.takeIf { it.isNotBlank() } ?: providerLabel
@@ -334,7 +402,7 @@ class AnimeRepository(
             episodeTitle = episode.title,
             streamUrl = hlsUrl,
             audioMode = audioMode,
-            captions = captions,
+            captions = sortedCaptions,
             skipIntervals = skips,
             startPositionMs = startPosMs,
             sourceName = "${audioMode.label} · $serverName",
@@ -701,7 +769,7 @@ class AnimeRepository(
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "KuroFlow/0.6 (Android; Complexity Ecosystem)")
+            setRequestProperty("User-Agent", "KuroFlow/1.1 (Android; Complexity Ecosystem)")
             extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         try {
@@ -719,7 +787,7 @@ class AnimeRepository(
             connectTimeout = 6000
             readTimeout = 9000
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "KuroFlow/0.6 (Android; Complexity Ecosystem)")
+            setRequestProperty("User-Agent", "KuroFlow/1.1 (Android; Complexity Ecosystem)")
         }
         try {
             return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

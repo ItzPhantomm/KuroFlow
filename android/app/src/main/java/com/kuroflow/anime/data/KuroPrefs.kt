@@ -53,7 +53,11 @@ class KuroPrefs(context: Context) {
         set(v) = sp.edit().putBoolean("auto_next", v).apply()
 
     var preferredAudio: AudioMode
-        get() = if (sp.getString("preferred_audio", "sub") == "dub") AudioMode.DUB else AudioMode.SUB
+        get() = when (sp.getString("preferred_audio", "sub")) {
+            "dub" -> AudioMode.DUB
+            "hindi" -> AudioMode.HINDI
+            else -> AudioMode.SUB
+        }
         set(v) = sp.edit().putString("preferred_audio", v.key).apply()
 
     /** Internal built-in engine URL (kept private, never exposed in UI). */
@@ -69,6 +73,11 @@ class KuroPrefs(context: Context) {
     var captionSizeScale: Float
         get() = sp.getFloat("caption_size_scale", 1.0f)
         set(v) = sp.edit().putFloat("caption_size_scale", v).apply()
+
+    /** Caption visual style: "outline" | "box" | "shadow". */
+    var captionStyle: String
+        get() = sp.getString("caption_style", "outline") ?: "outline"
+        set(v) = sp.edit().putString("caption_style", v).apply()
 
     /** User-defined custom endpoints list (editable shortlist). */
     var customEndpoints: List<CustomEndpoint>

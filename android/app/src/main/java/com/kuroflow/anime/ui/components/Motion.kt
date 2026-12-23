@@ -44,6 +44,29 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 /**
+ * Pure visual spring press-scale micro-interaction that works cleanly
+ * alongside IconButton, Button, Chip, or clickable modifiers.
+ */
+fun Modifier.springPress(
+    interactionSource: MutableInteractionSource,
+    pressedScale: Float = 0.92f,
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "spring-press",
+    )
+    this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
  * Tactile spring-bounce click feedback inspired by Pixel / Google TV motion.
  */
 fun Modifier.springClickable(

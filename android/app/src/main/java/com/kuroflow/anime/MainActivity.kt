@@ -147,6 +147,7 @@ private fun KuroFlowApp() {
     var autoSkip by remember { mutableStateOf(prefs.autoSkip) }
     var autoNext by remember { mutableStateOf(prefs.autoNext) }
     var captionSizeScale by remember { mutableFloatStateOf(prefs.captionSizeScale) }
+    var captionStyle by remember { mutableStateOf(prefs.captionStyle) }
     var audioMode by remember { mutableStateOf(prefs.preferredAudio) }
     var preferredProvider by remember { mutableStateOf(prefs.preferredProvider) }
     var customEndpoints by remember { mutableStateOf(prefs.customEndpoints) }
@@ -238,7 +239,7 @@ private fun KuroFlowApp() {
 
     LaunchedEffect(Unit) {
         refreshHome()
-        pendingUpdate = AppUpdater.fetchLatest("1.0.0", onlyIfNewer = true)
+        pendingUpdate = AppUpdater.fetchLatest("1.1.0", onlyIfNewer = true)
     }
 
     LaunchedEffect(showBoot) {
@@ -435,12 +436,12 @@ private fun KuroFlowApp() {
                                 onCheckUpdate = {
                                     updateStatusText = "Checking GitHub Releases..."
                                     scope.launch {
-                                        val rel = AppUpdater.fetchLatest("1.0.0", onlyIfNewer = true)
+                                        val rel = AppUpdater.fetchLatest("1.1.0", onlyIfNewer = true)
                                         if (rel != null) {
                                             pendingUpdate = rel
                                             updateStatusText = "Update available: ${rel.tagName}"
                                         } else {
-                                            updateStatusText = "Up to date (v1.0.0)"
+                                            updateStatusText = "Up to date (v1.1.0)"
                                         }
                                     }
                                 },
@@ -592,7 +593,7 @@ private fun KuroFlowApp() {
                                 anime = detail,
                                 episodes = detailEpisodes.ifEmpty {
                                     (1..detail.displayEpisodeCount.coerceAtMost(24)).map {
-                                        EpisodeInfo(it, "Episode $it", detail.coverUrl, "", null)
+                                        EpisodeInfo(it, "Episode $it", detail.bannerUrl, "", null)
                                     }
                                 },
                                 audioMode = audioMode,
@@ -722,6 +723,7 @@ private fun KuroFlowApp() {
                         autoSkip = autoSkip,
                         autoNext = autoNext,
                         captionSizeScale = captionSizeScale,
+                        captionStyle = captionStyle,
                         hasPrevEpisode = hasPrev,
                         hasNextEpisode = hasNext,
                         onPrevEpisode = {
@@ -735,12 +737,13 @@ private fun KuroFlowApp() {
                             audioMode = nextMode
                             prefs.preferredAudio = nextMode
                             val ep = detailEpisodes.firstOrNull { it.number == req.episodeNumber }
-                                ?: EpisodeInfo(req.episodeNumber, req.episodeTitle, req.anime.coverUrl, "", null)
+                                ?: EpisodeInfo(req.episodeNumber, req.episodeTitle, req.anime.bannerUrl, "", null)
                             resolveAndPlay(req.anime, ep, nextMode)
                         },
                         onToggleAutoSkip = { autoSkip = it; prefs.autoSkip = it },
                         onToggleAutoNext = { autoNext = it; prefs.autoNext = it },
                         onChangeCaptionSize = { captionSizeScale = it; prefs.captionSizeScale = it },
+                        onChangeCaptionStyle = { captionStyle = it; prefs.captionStyle = it },
                         onMinimize = { posMs, durMs ->
                             scope.launch(Dispatchers.IO) {
                                 repository.saveWatchProgress(req.anime, req.episodeNumber, posMs, durMs)

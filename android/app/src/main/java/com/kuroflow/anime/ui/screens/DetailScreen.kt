@@ -197,7 +197,7 @@ fun DetailScreen(
                 ) {
                     val targetEp = episodes.firstOrNull { it.number == lastEpisode }
                         ?: episodes.firstOrNull()
-                        ?: EpisodeInfo(1, "Episode 1", anime.coverUrl, "", null)
+                        ?: EpisodeInfo(1, "Episode 1", anime.bannerUrl, "", null)
                     Button(
                         onClick = { onPlayEpisode(targetEp) },
                         shape = CircleShape,
@@ -291,7 +291,7 @@ fun DetailScreen(
                 Text("Episodes (${episodes.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 TextButton(onClick = {
                     directDialogEpisode = episodes.firstOrNull()
-                        ?: EpisodeInfo(1, "Episode 1", anime.coverUrl, "", null)
+                        ?: EpisodeInfo(1, "Episode 1", anime.bannerUrl, "", null)
                 }) {
                     Text("Custom URL")
                 }
@@ -313,16 +313,27 @@ fun DetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AsyncImage(
-                            model = ep.thumbnailUrl ?: anime.coverUrl,
-                            contentDescription = ep.title,
-                            contentScale = ContentScale.Crop,
+                        val thumbUrl = ep.thumbnailUrl ?: anime.bannerUrl
+                        Box(
                             modifier = Modifier
                                 .width(108.dp)
                                 .height(64.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                        )
+                        ) {
+                            if (!thumbUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                                        .data(thumbUrl)
+                                        .crossfade(true)
+                                        .addHeader("User-Agent", "KuroFlow/1.1 (Android; Complexity Ecosystem)")
+                                        .build(),
+                                    contentDescription = ep.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Ep ${ep.number} · ${ep.title}",
