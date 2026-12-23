@@ -39,9 +39,28 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+
+/**
+ * Respects Android's system reduced-motion setting (`ANIMATOR_DURATION_SCALE == 0`).
+ */
+@Composable
+fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+}
 
 /**
  * Pure visual spring press-scale micro-interaction that works cleanly
@@ -49,15 +68,13 @@ import kotlinx.coroutines.delay
  */
 fun Modifier.springPress(
     interactionSource: MutableInteractionSource,
-    pressedScale: Float = 0.92f,
+    pressedScale: Float = 0.94f,
 ): Modifier = composed {
+    val reduced = rememberReducedMotion()
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        targetValue = if (pressed && !reduced) pressedScale else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
         label = "spring-press",
     )
     this.graphicsLayer {
@@ -67,20 +84,18 @@ fun Modifier.springPress(
 }
 
 /**
- * Tactile spring-bounce click feedback inspired by Pixel / Google TV motion.
+ * Subtle tactile press feedback respecting reduced-motion preferences.
  */
 fun Modifier.springClickable(
-    pressedScale: Float = 0.96f,
+    pressedScale: Float = 0.97f,
     onClick: () -> Unit,
 ): Modifier = composed {
+    val reduced = rememberReducedMotion()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium,
-        ),
+        targetValue = if (pressed && !reduced) pressedScale else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
         label = "spring-press-scale",
     )
     this
@@ -96,7 +111,8 @@ fun Modifier.springClickable(
 }
 
 /**
- * Staggered spring-physics entrance for cards and rows.
+ * Minimal staggered entrance with gentle fade + vertical settle,
+ * respecting Android's reduced-motion setting.
  */
 @Composable
 fun StaggeredEntrance(
@@ -104,22 +120,24 @@ fun StaggeredEntrance(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay((index.coerceAtMost(8) * 42L))
-        visible = true
+    val reduced = rememberReducedMotion()
+    var visible by remember { mutableStateOf(reduced) }
+    LaunchedEffect(reduced) {
+        if (reduced) {
+            visible = true
+        } else {
+            delay((index.coerceAtMost(6) * 35L))
+            visible = true
+        }
     }
     val alpha by animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (reduced) 0 else 280, easing = FastOutSlowInEasing),
         label = "stagger-alpha",
     )
     val translationY by animateFloatAsState(
-        targetValue = if (visible) 0f else 36f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
+        targetValue = if (visible || reduced) 0f else 18f,
+        animationSpec = tween(durationMillis = if (reduced) 0 else 300, easing = FastOutSlowInEasing),
         label = "stagger-y",
     )
     Box(

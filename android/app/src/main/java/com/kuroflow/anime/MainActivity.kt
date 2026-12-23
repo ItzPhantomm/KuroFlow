@@ -85,6 +85,7 @@ import com.kuroflow.anime.data.EpisodeInfo
 import com.kuroflow.anime.data.KuroDatabase
 import com.kuroflow.anime.data.KuroPrefs
 import com.kuroflow.anime.data.PlaybackRequest
+import com.kuroflow.anime.data.RecommendationEngine
 import com.kuroflow.anime.data.SkipInterval
 import com.kuroflow.anime.data.WatchRecord
 import com.kuroflow.anime.ui.components.AppreciationDialog
@@ -96,6 +97,7 @@ import com.kuroflow.anime.ui.screens.DetailScreen
 import com.kuroflow.anime.ui.screens.HomeScreen
 import com.kuroflow.anime.ui.screens.LibraryScreen
 import com.kuroflow.anime.ui.screens.PlayerScreen
+import com.kuroflow.anime.ui.screens.RecommendedScreen
 import com.kuroflow.anime.ui.screens.SearchScreen
 import com.kuroflow.anime.ui.screens.SettingsScreen
 import com.kuroflow.anime.ui.theme.KuroFlowTheme
@@ -171,6 +173,7 @@ private fun KuroFlowApp() {
     var isSearching by remember { mutableStateOf(false) }
 
     var activeDetail by remember { mutableStateOf<AnimeItem?>(null) }
+    var showRecommended by remember { mutableStateOf(false) }
     var detailEpisodes by remember { mutableStateOf<List<EpisodeInfo>>(emptyList()) }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
     var miniPlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
@@ -241,9 +244,13 @@ private fun KuroFlowApp() {
         }
     }
 
+    val recommendations = remember(trending, history, saved) {
+        RecommendationEngine.recommend(trending, history, saved, limit = 24)
+    }
+
     LaunchedEffect(Unit) {
         refreshHome()
-        AppUpdater.fetchLatestRelease("1.2.0", onlyIfNewer = true).onSuccess { rel ->
+        AppUpdater.fetchLatestRelease("1.3.0", onlyIfNewer = true).onSuccess { rel ->
             if (rel != null) {
                 pendingIsNewer = true
                 updateDownloadState = UpdateDownloadState()
@@ -281,11 +288,12 @@ private fun KuroFlowApp() {
         isSearching = false
     }
 
-    BackHandler(enabled = activePlayback != null || activeDetail != null || showAppreciation) {
+    BackHandler(enabled = activePlayback != null || activeDetail != null || showRecommended || showAppreciation) {
         when {
             showAppreciation -> showAppreciation = false
             activePlayback != null -> activePlayback = null
             activeDetail != null -> activeDetail = null
+            showRecommended -> showRecommended = false
         }
     }
 
@@ -317,22 +325,24 @@ private fun KuroFlowApp() {
                         when (tab) {
                             Destination.HOME -> HomeScreen(
                                 items = trending,
+                                recommendations = recommendations,
                                 history = history,
                                 isLoading = isHomeLoading,
                                 onRefresh = ::refreshHome,
                                 onSelectAnime = { activeDetail = it },
-                                onQuickPlay = { anime, epNum ->
+                                onQuickPlay = { anime, epNum, startMs ->
                                     activeDetail = anime
-                                    resolveAndPlay(anime, EpisodeInfo(epNum, "Episode $epNum", anime.coverUrl, "", null))
+                                    resolveAndPlay(anime, EpisodeInfo(epNum, "Episode $epNum", anime.bannerUrl, "", null), startMs = startMs)
                                 },
                                 onOpenHistory = { rec ->
                                     val match = trending.firstOrNull { it.id == rec.animeId }
                                         ?: saved.firstOrNull { it.id == rec.animeId }
                                     if (match != null) {
                                         activeDetail = match
-                                        resolveAndPlay(match, EpisodeInfo(rec.episodeNumber, "Episode ${rec.episodeNumber}", match.coverUrl, "", null), startMs = rec.positionMs)
+                                        resolveAndPlay(match, EpisodeInfo(rec.episodeNumber, "Episode ${rec.episodeNumber}", match.bannerUrl, "", null), startMs = rec.positionMs)
                                     }
                                 },
+                                onOpenRecommended = { showRecommended = true },
                             )
 
                             Destination.SEARCH -> SearchScreen(
@@ -446,16 +456,16 @@ private fun KuroFlowApp() {
                                 onCheckUpdate = {
                                     updateStatusText = "Checking GitHub Releases..."
                                     scope.launch {
-                                        AppUpdater.fetchLatestRelease("1.2.0", onlyIfNewer = false)
+                                        AppUpdater.fetchLatestRelease("1.3.0", onlyIfNewer = false)
                                             .onSuccess { rel ->
                                                 if (rel != null) {
-                                                    val newer = AppUpdater.isNewerVersion(rel.versionName, "1.2.0")
+                                                    val newer = AppUpdater.isNewerVersion(rel.versionName, "1.3.0")
                                                     pendingIsNewer = newer
                                                     updateDownloadState = UpdateDownloadState()
                                                     pendingUpdate = rel
-                                                    updateStatusText = if (newer) "Update available: ${rel.tagName}" else "Up to date (v1.2.0)"
+                                                    updateStatusText = if (newer) "Update available: ${rel.tagName}" else "Up to date (v1.3.0)"
                                                 } else {
-                                                    updateStatusText = "Up to date (v1.2.0)"
+                                                    updateStatusText = "Up to date (v1.3.0)"
                                                 }
                                             }
                                             .onFailure { err ->
@@ -545,7 +555,7 @@ private fun KuroFlowApp() {
 
                     // Floating M3 Expressive dock
                     AnimatedVisibility(
-                        visible = activeDetail == null && activePlayback == null,
+                        visible = activeDetail == null && activePlayback == null && !showRecommended,
                         enter = slideInVertically { it } + fadeIn(),
                         exit = slideOutVertically { it } + fadeOut(),
                         modifier = Modifier
@@ -593,6 +603,32 @@ private fun KuroFlowApp() {
                                 }
                             }
                         }
+                    }
+
+                    // Dedicated Recommended page overlay
+                    AnimatedVisibility(
+                        visible = showRecommended && activeDetail == null,
+                        enter = slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeIn(),
+                        exit = slideOutHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeOut(),
+                    ) {
+                        RecommendedScreen(
+                            recommendations = recommendations,
+                            hasPersonalSignals = history.isNotEmpty() || saved.isNotEmpty(),
+                            onSelectAnime = { activeDetail = it },
+                            onQuickPlay = { anime ->
+                                activeDetail = anime
+                                val state = RecommendationEngine.resolveHeroAction(
+                                    anime,
+                                    history.firstOrNull { it.animeId == anime.id },
+                                )
+                                resolveAndPlay(
+                                    anime,
+                                    EpisodeInfo(state.episodeNumber, "Episode ${state.episodeNumber}", anime.bannerUrl, "", null),
+                                    startMs = state.startPositionMs,
+                                )
+                            },
+                            onBack = { showRecommended = false },
+                        )
                     }
 
                     // Anime Detail overlay
@@ -810,7 +846,7 @@ private fun KuroFlowApp() {
             // LazyFlow 1:1 Update & Changelog Viewer Dialog with in-app APK install
             pendingUpdate?.let { rel ->
                 UpdateDialog(
-                    currentVersion = "1.2.0",
+                    currentVersion = "1.3.0",
                     release = rel,
                     isUpdateAvailable = pendingIsNewer,
                     downloadState = updateDownloadState,
