@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>KuroFlow — Concept A: Ribbon K (v2)</title>
+  <!-- Left vertical pill stem -->
+  <rect x="44" y="36" width="44" height="184" rx="22" fill="#111111"/>
+  <!-- Upper diagonal ribbon arm connected optically via curved bridge + flowing forward triangle/wave accent -->
+  <path d="M104 128
+           L178 54
+           A22 22 0 0 1 209 85
+           L166 128
+           L209 171
+           A22 22 0 0 1 178 202
+           L104 128 Z" fill="#111111"/>
+  <!-- Forward play pill wedge nestled inside the K counter so it reads forward/flow, never rewind -->
+  <path d="M196 112
+           L214 123
+           C218 125.5 218 130.5 214 133
+           L196 144
+           C192 146.5 188 143.5 188 139
+           V117
+           C188 112.5 192 109.5 196 112 Z" fill="#111111"/>
+</svg>

@@ -1,0 +1,18 @@
+[package]
+name = "core-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+core-db = { path = "../core-db" }
+core-metadata = { path = "../core-metadata" }
+core-proxy = { path = "../core-proxy" }
+core-downloads = { path = "../core-downloads" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+jni.workspace = true

@@ -1,0 +1,470 @@
+package com.kuroflow.anime.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.kuroflow.anime.core.NativeCore
+import com.kuroflow.anime.data.AnimeItem
+import com.kuroflow.anime.data.DownloadItem
+import com.kuroflow.anime.data.WatchRecord
+import com.kuroflow.anime.ui.components.StaggeredEntrance
+import com.kuroflow.anime.ui.components.ThemeMakerPanel
+
+@Composable
+fun LibraryScreen(
+    saved: List<AnimeItem>,
+    history: List<WatchRecord>,
+    downloads: List<DownloadItem>,
+    onSelectAnime: (AnimeItem) -> Unit,
+    onResumeHistory: (WatchRecord) -> Unit,
+    onRemoveDownload: (DownloadItem) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Text("Library", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        }
+        if (downloads.isNotEmpty()) {
+            item {
+                Text("Downloads queue (${downloads.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+            itemsIndexed(downloads, key = { _, d -> "dl-${d.animeId}-${d.episodeNumber}" }) { _, dl ->
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(dl.animeTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Ep ${dl.episodeNumber} · ${dl.episodeTitle} · ${dl.state}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(onClick = { onRemoveDownload(dl) }) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove download")
+                            }
+                        }
+                        LinearProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+        item {
+            Text("Saved anime", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        }
+        if (saved.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Bookmark any anime from its Detail screen to keep it here offline.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(20.dp),
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(saved, key = { _, a -> "saved-${a.id}" }) { idx, anime ->
+                StaggeredEntrance(index = idx) {
+                    AnimeListRow(anime = anime, onClick = { onSelectAnime(anime) })
+                }
+            }
+        }
+        item {
+            Text(
+                text = "Watch history",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+        if (history.isEmpty()) {
+            item {
+                Text(
+                    text = "Episodes you play appear here automatically.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            itemsIndexed(history, key = { _, r -> "hist-${r.animeId}" }) { _, r ->
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onResumeHistory(r) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(r.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Episode ${r.episodeNumber} · ${(r.progress * 100).toInt()}% watched",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text("Resume", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(
+    themeMode: String,
+    customPrimary: Long,
+    customSecondary: Long,
+    customAccent: Long,
+    gradientEnabled: Boolean,
+    gradientStops: List<Long>,
+    gradientAngle: Float,
+    autoSkip: Boolean,
+    autoNext: Boolean,
+    sourceApiBaseUrl: String,
+    onChangeThemeMode: (String) -> Unit,
+    onChangeCustomPrimary: (Long) -> Unit,
+    onChangeCustomSecondary: (Long) -> Unit,
+    onChangeCustomAccent: (Long) -> Unit,
+    onChangeGradientEnabled: (Boolean) -> Unit,
+    onChangeGradientStops: (List<Long>) -> Unit,
+    onChangeGradientAngle: (Float) -> Unit,
+    onToggleAutoSkip: (Boolean) -> Unit,
+    onToggleAutoNext: (Boolean) -> Unit,
+    onChangeSourceApiBaseUrl: (String) -> Unit,
+    onClearCache: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val status = remember { NativeCore.engineStatusJson() }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        }
+
+        // 1:1 LazyFlow Developer Card adapted for KuroFlow
+        item {
+            val shift = rememberInfiniteTransition(label = "starCardShift")
+            val cobaltA by shift.animateColor(
+                initialValue = Color(0xFF1B6EF3),
+                targetValue = Color(0xFF1D4ED8),
+                animationSpec = infiniteRepeatable(tween(3600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "cobaltA",
+            )
+            val cobaltB by shift.animateColor(
+                initialValue = Color(0xFF1E40AF),
+                targetValue = Color(0xFF2563EB),
+                animationSpec = infiniteRepeatable(tween(3600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "cobaltB",
+            )
+            val tealA by shift.animateColor(
+                initialValue = Color(0xFF0EA5E9),
+                targetValue = Color(0xFF06B6D4),
+                animationSpec = infiniteRepeatable(tween(3900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "tealA",
+            )
+            val tealB by shift.animateColor(
+                initialValue = Color(0xFF14B8A6),
+                targetValue = Color(0xFF0284C7),
+                animationSpec = infiniteRepeatable(tween(3900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "tealB",
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Brush.linearGradient(listOf(cobaltA, cobaltB)))
+                        .clickable {
+                            runCatching {
+                                ctx.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ItzPhantomm/KuroFlow"))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "About the developer · Complexity",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.85f),
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = "Open GitHub",
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Text(
+                            text = "KuroFlow by ItzPhantomm",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "Free, open source, and built for expressive, fast Android anime streaming.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.88f),
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = Color.White.copy(alpha = 0.18f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Rounded.Star, null, tint = Color(0xFFFDE047), modifier = Modifier.size(16.dp))
+                                Text("Star the repo", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                            }
+                        }
+                    }
+                }
+
+                val shareShape = RoundedCornerShape(topStart = 24.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 24.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shareShape)
+                        .background(Brush.horizontalGradient(listOf(tealA, tealB)))
+                        .clickable {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(
+                                    Intent.EXTRA_TEXT,
+                                    "Check out KuroFlow — free, open-source Material 3 Expressive anime streaming app powered by Rust!\nhttps://github.com/ItzPhantomm/KuroFlow/releases/latest",
+                                )
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { ctx.startActivity(Intent.createChooser(send, "Share KuroFlow")) }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(Icons.Rounded.Share, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            text = "Share KuroFlow!",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Full Theme Maker (ported 1:1 from LazyFlow)
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Appearance & Theme Maker", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("dynamic" to "Monet", "dark" to "Dark", "light" to "Light", "custom" to "Custom").forEach { (key, label) ->
+                            FilterChip(
+                                selected = themeMode == key,
+                                onClick = { onChangeThemeMode(key) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    if (themeMode == "custom") {
+                        ThemeMakerPanel(
+                            primaryArgb = customPrimary,
+                            secondaryArgb = customSecondary,
+                            accentArgb = customAccent,
+                            gradientEnabled = gradientEnabled,
+                            onGradientEnabledChange = onChangeGradientEnabled,
+                            gradientStops = gradientStops,
+                            gradientAngle = gradientAngle,
+                            onPrimaryChange = onChangeCustomPrimary,
+                            onSecondaryChange = onChangeCustomSecondary,
+                            onAccentChange = onChangeCustomAccent,
+                            onGradientStopsChange = onChangeGradientStops,
+                            onGradientAngleChange = onChangeGradientAngle,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Source API Endpoint (AniDash / Consumet-compatible JSON resolver)
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Streaming Source API", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Optional AniDash / Consumet-compatible base URL for episode stream resolution. Episode metadata & thumbnails load directly from Ani.Zip.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = sourceApiBaseUrl,
+                        onValueChange = onChangeSourceApiBaseUrl,
+                        label = { Text("https://your-instance.example") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        // Playback toggles
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("AniSkip Auto-Skip", style = MaterialTheme.typography.titleSmall)
+                            Text("Automatically skip detected OP/ED/Recap", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = autoSkip, onCheckedChange = onToggleAutoSkip)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Next Episode", style = MaterialTheme.typography.titleSmall)
+                            Text("Start next episode automatically when finished", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = autoNext, onCheckedChange = onToggleAutoNext)
+                    }
+                }
+            }
+        }
+
+        // Rust core status + cache
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Rust Core Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Native loaded: ${NativeCore.isLoaded} · Runtime: ${status.optString("runtime")} · Sandbox: ${status.optString("sandbox")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Offline metadata & history cache", style = MaterialTheme.typography.bodySmall)
+                        TextButton(
+                            onClick = onClearCache,
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) { Text("Clear") }
+                    }
+                }
+            }
+        }
+    }
+}

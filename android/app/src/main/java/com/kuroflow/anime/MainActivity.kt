@@ -1,0 +1,540 @@
+package com.kuroflow.anime
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.kuroflow.anime.data.AnimeItem
+import com.kuroflow.anime.data.AnimeRepository
+import com.kuroflow.anime.data.AudioMode
+import com.kuroflow.anime.data.CaptionTrack
+import com.kuroflow.anime.data.DownloadItem
+import com.kuroflow.anime.data.EpisodeInfo
+import com.kuroflow.anime.data.KuroDatabase
+import com.kuroflow.anime.data.KuroPrefs
+import com.kuroflow.anime.data.PlaybackRequest
+import com.kuroflow.anime.data.SkipInterval
+import com.kuroflow.anime.data.WatchRecord
+import com.kuroflow.anime.ui.components.AppreciationDialog
+import com.kuroflow.anime.ui.components.BootOverlay
+import com.kuroflow.anime.ui.components.springClickable
+import com.kuroflow.anime.ui.screens.DetailScreen
+import com.kuroflow.anime.ui.screens.HomeScreen
+import com.kuroflow.anime.ui.screens.LibraryScreen
+import com.kuroflow.anime.ui.screens.PlayerScreen
+import com.kuroflow.anime.ui.screens.SearchScreen
+import com.kuroflow.anime.ui.screens.SettingsScreen
+import com.kuroflow.anime.ui.theme.KuroFlowTheme
+import com.kuroflow.anime.ui.theme.rememberAnimatedThemeBrush
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class Destination(val label: String, val icon: ImageVector) {
+    HOME("Home", Icons.Rounded.Home),
+    SEARCH("Search", Icons.Rounded.Search),
+    LIBRARY("Library", Icons.Rounded.Bookmark),
+    SETTINGS("Settings", Icons.Rounded.Settings),
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContent {
+            KuroFlowApp()
+        }
+    }
+}
+
+@Composable
+private fun KuroFlowApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember { KuroPrefs(context.applicationContext) }
+    val repository = remember { AnimeRepository(KuroDatabase(context.applicationContext), prefs) }
+
+    var showBoot by remember { mutableStateOf(true) }
+    var showAppreciation by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableStateOf(Destination.HOME) }
+
+    // Theme Maker persisted state
+    var themeMode by remember { mutableStateOf(prefs.themeMode) }
+    var customPrimary by remember { mutableLongStateOf(prefs.customPrimary) }
+    var customSecondary by remember { mutableLongStateOf(prefs.customSecondary) }
+    var customAccent by remember { mutableLongStateOf(prefs.customAccent) }
+    var gradientEnabled by remember { mutableStateOf(prefs.gradientEnabled) }
+    var gradientStops by remember { mutableStateOf(prefs.gradientStops) }
+    var gradientAngle by remember { mutableFloatStateOf(prefs.gradientAngle) }
+
+    var autoSkip by remember { mutableStateOf(prefs.autoSkip) }
+    var autoNext by remember { mutableStateOf(prefs.autoNext) }
+    var audioMode by remember { mutableStateOf(prefs.preferredAudio) }
+    var sourceApiBaseUrl by remember { mutableStateOf(prefs.sourceApiBaseUrl) }
+
+    var trending by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
+    var history by remember { mutableStateOf<List<WatchRecord>>(emptyList()) }
+    var saved by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
+    var downloads by remember { mutableStateOf<List<DownloadItem>>(emptyList()) }
+    var isHomeLoading by remember { mutableStateOf(true) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var searchFormat by remember { mutableStateOf("ALL") }
+    var searchResults by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+
+    var activeDetail by remember { mutableStateOf<AnimeItem?>(null) }
+    var detailEpisodes by remember { mutableStateOf<List<EpisodeInfo>>(emptyList()) }
+    var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
+    var activeSkips by remember { mutableStateOf<List<SkipInterval>>(emptyList()) }
+
+    fun reloadLocal() {
+        scope.launch(Dispatchers.IO) {
+            val h = repository.getWatchHistory()
+            val s = repository.getSavedAnime()
+            withContext(Dispatchers.Main) {
+                history = h
+                saved = s
+            }
+        }
+    }
+
+    fun refreshHome() {
+        scope.launch {
+            isHomeLoading = true
+            val cached = withContext(Dispatchers.IO) { repository.getCachedAnime() }
+            if (cached.isNotEmpty() && trending.isEmpty()) trending = cached
+            val fresh = repository.fetchTrending(24)
+            trending = fresh
+            if (searchQuery.isBlank()) searchResults = fresh
+            reloadLocal()
+            isHomeLoading = false
+        }
+    }
+
+    fun playDirect(anime: AnimeItem, ep: EpisodeInfo, url: String, captions: List<CaptionTrack>, mode: AudioMode, startMs: Long = 0L) {
+        activeSkips = emptyList()
+        activePlayback = PlaybackRequest(
+            anime = anime,
+            episodeNumber = ep.number,
+            episodeTitle = ep.title,
+            streamUrl = url,
+            audioMode = mode,
+            captions = captions,
+            startPositionMs = startMs,
+            sourceName = "${mode.label} · Direct Stream",
+        )
+        scope.launch { activeSkips = repository.fetchAniSkip(anime.malId, ep.number) }
+    }
+
+    fun resolveAndPlay(anime: AnimeItem, ep: EpisodeInfo, mode: AudioMode = audioMode, startMs: Long = 0L) {
+        scope.launch {
+            val req = repository.resolveFromConfiguredApi(anime, ep, mode, startMs)
+            if (req != null) {
+                activeSkips = emptyList()
+                activePlayback = req
+                activeSkips = repository.fetchAniSkip(anime.malId, ep.number)
+            } else {
+                Toast.makeText(
+                    context,
+                    if (sourceApiBaseUrl.isBlank()) "Add a Source API URL in Settings or tap 'Custom URL' to stream."
+                    else "No ${mode.label} stream returned for Ep ${ep.number}.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    // Boot load immediately while BootOverlay plays
+    LaunchedEffect(Unit) {
+        refreshHome()
+    }
+
+    // Show LazyFlow-style appreciation popup once after boot completes
+    LaunchedEffect(showBoot) {
+        if (!showBoot && !prefs.hasSeenAppreciation) {
+            delay(450)
+            showAppreciation = true
+            prefs.hasSeenAppreciation = true
+        }
+    }
+
+    // Load real Ani.Zip episode titles/thumbnails/overviews when Detail opens
+    LaunchedEffect(activeDetail?.id) {
+        val target = activeDetail ?: return@LaunchedEffect
+        detailEpisodes = emptyList()
+        detailEpisodes = repository.fetchEpisodes(target)
+    }
+
+    // Debounced search
+    LaunchedEffect(searchQuery, searchFormat) {
+        if (searchQuery.isBlank() && searchFormat == "ALL") {
+            searchResults = trending
+            isSearching = false
+            return@LaunchedEffect
+        }
+        if (searchQuery.isNotBlank()) {
+            searchResults = withContext(Dispatchers.IO) { repository.searchLocal(searchQuery) }
+        }
+        delay(280)
+        isSearching = true
+        searchResults = repository.searchAnime(searchQuery, searchFormat)
+        isSearching = false
+    }
+
+    BackHandler(enabled = activePlayback != null || activeDetail != null || showAppreciation) {
+        when {
+            showAppreciation -> showAppreciation = false
+            activePlayback != null -> activePlayback = null
+            activeDetail != null -> activeDetail = null
+        }
+    }
+
+    val seedOverride = activeDetail?.let { Color(it.seedColorArgb) }
+
+    KuroFlowTheme(
+        themeMode = themeMode,
+        customPrimary = Color(customPrimary),
+        customSecondary = Color(customSecondary),
+        customAccent = Color(customAccent),
+        gradientEnabled = gradientEnabled,
+        gradientStops = gradientStops.map { Color(it) },
+        gradientAngle = gradientAngle,
+        seedColorOverride = seedOverride,
+    ) {
+        val animatedNavBrush = rememberAnimatedThemeBrush(widthPx = 320f, heightPx = 100f)
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing),
+                ) {
+                    Crossfade(targetState = selectedTab, label = "tab-crossfade", modifier = Modifier.fillMaxSize()) { tab ->
+                        when (tab) {
+                            Destination.HOME -> HomeScreen(
+                                items = trending,
+                                history = history,
+                                isLoading = isHomeLoading,
+                                onRefresh = ::refreshHome,
+                                onSelectAnime = { activeDetail = it },
+                                onQuickPlay = { anime, epNum ->
+                                    activeDetail = anime
+                                    resolveAndPlay(anime, EpisodeInfo(epNum, "Episode $epNum", anime.coverUrl, "", null))
+                                },
+                                onOpenHistory = { rec ->
+                                    val match = trending.firstOrNull { it.id == rec.animeId }
+                                        ?: saved.firstOrNull { it.id == rec.animeId }
+                                    if (match != null) {
+                                        activeDetail = match
+                                        resolveAndPlay(match, EpisodeInfo(rec.episodeNumber, "Episode ${rec.episodeNumber}", match.coverUrl, "", null), startMs = rec.positionMs)
+                                    }
+                                },
+                            )
+
+                            Destination.SEARCH -> SearchScreen(
+                                query = searchQuery,
+                                selectedFormat = searchFormat,
+                                results = searchResults,
+                                isSearching = isSearching,
+                                onQueryChange = { searchQuery = it },
+                                onFormatChange = { searchFormat = it },
+                                onSelectAnime = { activeDetail = it },
+                            )
+
+                            Destination.LIBRARY -> LibraryScreen(
+                                saved = saved,
+                                history = history,
+                                downloads = downloads,
+                                onSelectAnime = { activeDetail = it },
+                                onResumeHistory = { rec ->
+                                    val match = trending.firstOrNull { it.id == rec.animeId }
+                                        ?: saved.firstOrNull { it.id == rec.animeId }
+                                    if (match != null) {
+                                        activeDetail = match
+                                        resolveAndPlay(match, EpisodeInfo(rec.episodeNumber, "Episode ${rec.episodeNumber}", match.coverUrl, "", null), startMs = rec.positionMs)
+                                    }
+                                },
+                                onRemoveDownload = { dl ->
+                                    downloads = downloads.filterNot { it.animeId == dl.animeId && it.episodeNumber == dl.episodeNumber }
+                                },
+                            )
+
+                            Destination.SETTINGS -> SettingsScreen(
+                                themeMode = themeMode,
+                                customPrimary = customPrimary,
+                                customSecondary = customSecondary,
+                                customAccent = customAccent,
+                                gradientEnabled = gradientEnabled,
+                                gradientStops = gradientStops,
+                                gradientAngle = gradientAngle,
+                                autoSkip = autoSkip,
+                                autoNext = autoNext,
+                                sourceApiBaseUrl = sourceApiBaseUrl,
+                                onChangeThemeMode = { themeMode = it; prefs.themeMode = it },
+                                onChangeCustomPrimary = { customPrimary = it; prefs.customPrimary = it },
+                                onChangeCustomSecondary = { customSecondary = it; prefs.customSecondary = it },
+                                onChangeCustomAccent = { customAccent = it; prefs.customAccent = it },
+                                onChangeGradientEnabled = { gradientEnabled = it; prefs.gradientEnabled = it },
+                                onChangeGradientStops = { gradientStops = it; prefs.gradientStops = it },
+                                onChangeGradientAngle = { gradientAngle = it; prefs.gradientAngle = it },
+                                onToggleAutoSkip = { autoSkip = it; prefs.autoSkip = it },
+                                onToggleAutoNext = { autoNext = it; prefs.autoNext = it },
+                                onChangeSourceApiBaseUrl = { sourceApiBaseUrl = it; prefs.sourceApiBaseUrl = it },
+                                onClearCache = {
+                                    scope.launch(Dispatchers.IO) {
+                                        repository.clearCache()
+                                        withContext(Dispatchers.Main) {
+                                            history = emptyList()
+                                            saved = emptyList()
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    // Floating M3 Expressive dock with animated gradient support
+                    AnimatedVisibility(
+                        visible = activeDetail == null && activePlayback == null,
+                        enter = slideInVertically { it } + fadeIn(),
+                        exit = slideOutVertically { it } + fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 16.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(32.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            tonalElevation = 4.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Destination.entries.forEach { dest ->
+                                    val active = dest == selectedTab
+                                    val pillMod = Modifier
+                                        .clip(CircleShape)
+                                        .then(
+                                            when {
+                                                active && animatedNavBrush != null -> Modifier.background(animatedNavBrush)
+                                                active -> Modifier.background(MaterialTheme.colorScheme.primaryContainer)
+                                                else -> Modifier
+                                            }
+                                        )
+                                        .springClickable(pressedScale = 0.92f) { selectedTab = dest }
+                                    Row(
+                                        modifier = pillMod.padding(horizontal = if (active) 16.dp else 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        val tint = when {
+                                            active && animatedNavBrush != null -> Color.White
+                                            active -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        Icon(dest.icon, contentDescription = dest.label, tint = tint, modifier = Modifier.size(22.dp))
+                                        AnimatedVisibility(visible = active) {
+                                            Text(dest.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = tint)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Anime Detail overlay
+                    AnimatedContent(
+                        targetState = activeDetail,
+                        transitionSpec = {
+                            (slideInHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeIn())
+                                .togetherWith(slideOutHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) { it / 3 } + fadeOut())
+                        },
+                        label = "detail-overlay",
+                    ) { detail ->
+                        if (detail != null) {
+                            val isSaved = saved.any { it.id == detail.id }
+                            val lastEp = history.firstOrNull { it.animeId == detail.id }?.episodeNumber
+                            DetailScreen(
+                                anime = detail,
+                                episodes = detailEpisodes.ifEmpty {
+                                    (1..detail.displayEpisodeCount.coerceAtMost(24)).map {
+                                        EpisodeInfo(it, "Episode $it", detail.coverUrl, "", null)
+                                    }
+                                },
+                                audioMode = audioMode,
+                                isSaved = isSaved,
+                                lastEpisode = lastEp,
+                                onBack = { activeDetail = null },
+                                onToggleSave = {
+                                    scope.launch(Dispatchers.IO) {
+                                        repository.toggleSaved(detail)
+                                        val s = repository.getSavedAnime()
+                                        withContext(Dispatchers.Main) { saved = s }
+                                    }
+                                },
+                                onChangeAudioMode = { mode ->
+                                    audioMode = mode
+                                    prefs.preferredAudio = mode
+                                },
+                                onPlayEpisode = { ep -> resolveAndPlay(detail, ep, audioMode) },
+                                onPlayDirectUrl = { ep, url, caps -> playDirect(detail, ep, url, caps, audioMode) },
+                                onQueueDownload = { ep ->
+                                    if (downloads.none { it.animeId == detail.id && it.episodeNumber == ep.number }) {
+                                        downloads = downloads + DownloadItem(
+                                            animeId = detail.id,
+                                            animeTitle = detail.title,
+                                            episodeNumber = ep.number,
+                                            episodeTitle = ep.title,
+                                            progress = 0f,
+                                            state = "Queued",
+                                        )
+                                        Toast.makeText(context, "Queued Ep ${ep.number} for download", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Full-screen Landscape Media3 Player
+            AnimatedVisibility(
+                visible = activePlayback != null,
+                enter = fadeIn() + slideInVertically { it / 8 },
+                exit = fadeOut() + slideOutVertically { it / 8 },
+            ) {
+                activePlayback?.let { req ->
+                    val currentIndex = detailEpisodes.indexOfFirst { it.number == req.episodeNumber }
+                    val hasPrev = currentIndex > 0
+                    val hasNext = currentIndex >= 0 && currentIndex < detailEpisodes.lastIndex
+                    PlayerScreen(
+                        request = req,
+                        skipIntervals = activeSkips,
+                        autoSkip = autoSkip,
+                        autoNext = autoNext,
+                        hasPrevEpisode = hasPrev,
+                        hasNextEpisode = hasNext,
+                        onPrevEpisode = {
+                            if (hasPrev) resolveAndPlay(req.anime, detailEpisodes[currentIndex - 1], req.audioMode)
+                        },
+                        onNextEpisode = {
+                            if (hasNext) resolveAndPlay(req.anime, detailEpisodes[currentIndex + 1], req.audioMode)
+                        },
+                        onSwitchAudioMode = { nextMode ->
+                            audioMode = nextMode
+                            prefs.preferredAudio = nextMode
+                            val ep = detailEpisodes.firstOrNull { it.number == req.episodeNumber }
+                                ?: EpisodeInfo(req.episodeNumber, req.episodeTitle, req.anime.coverUrl, "", null)
+                            resolveAndPlay(req.anime, ep, nextMode)
+                        },
+                        onProgressSave = { posMs, durMs ->
+                            scope.launch(Dispatchers.IO) {
+                                repository.saveWatchProgress(req.anime, req.episodeNumber, posMs, durMs)
+                                val h = repository.getWatchHistory()
+                                withContext(Dispatchers.Main) { history = h }
+                            }
+                        },
+                        onBack = { activePlayback = null },
+                    )
+                }
+            }
+
+            // LazyFlow-style Appreciation Popup
+            if (showAppreciation) {
+                AppreciationDialog(
+                    onStarRepo = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ItzPhantomm/KuroFlow"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                        showAppreciation = false
+                    },
+                    onShare = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "Check out KuroFlow — free, open-source Material 3 Expressive anime streaming app powered by Rust!\nhttps://github.com/ItzPhantomm/KuroFlow/releases/latest",
+                            )
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share KuroFlow")) }
+                        showAppreciation = false
+                    },
+                    onDismiss = { showAppreciation = false },
+                )
+            }
+
+            // Stream Aperture startup bootup animation
+            if (showBoot) {
+                BootOverlay(onFinished = { showBoot = false })
+            }
+        }
+    }
+}

@@ -1,0 +1,20 @@
+<svg fill="#ffffff" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><title>KuroFlow logo</title>
+  
+  <!-- Upper flowing arc -->
+  <path d="M44 122
+           A88 88 0 0 1 198 62
+           L172 88
+           A52 52 0 0 0 80 122 Z" fill="#ffffff"/>
+  <!-- Lower flowing arc -->
+  <path d="M212 134
+           A88 88 0 0 1 58 194
+           L84 168
+           A52 52 0 0 0 176 134 Z" fill="#ffffff"/>
+  <!-- Center forward play wedge (optically right-shifted +4px) -->
+  <path d="M114 98
+           C114 92 121 88 126 91
+           L168 120
+           C172 123 172 133 168 136
+           L126 165
+           C121 168 114 164 114 158 Z" fill="#ffffff"/>
+</svg>
