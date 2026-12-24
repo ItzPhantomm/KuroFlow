@@ -12,8 +12,8 @@ android {
         applicationId = "com.kuroflow.anime"
         minSdk = 33
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.5.1"
+        versionCode = 17
+        versionName = "1.6.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

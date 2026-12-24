@@ -1,9 +1,17 @@
 package com.kuroflow.anime.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +69,7 @@ import com.kuroflow.anime.data.CaptionTrack
 import com.kuroflow.anime.data.EpisodeInfo
 import com.kuroflow.anime.ui.components.StaggeredEntrance
 import com.kuroflow.anime.ui.components.springClickable
+import com.kuroflow.anime.ui.components.springPress
 
 @Composable
 fun DetailScreen(
@@ -198,12 +207,15 @@ fun DetailScreen(
                     val targetEp = episodes.firstOrNull { it.number == lastEpisode }
                         ?: episodes.firstOrNull()
                         ?: EpisodeInfo(1, "Episode 1", anime.bannerUrl, "", null)
+                    val watchSrc = remember { MutableInteractionSource() }
                     Button(
                         onClick = { onPlayEpisode(targetEp) },
+                        interactionSource = watchSrc,
                         shape = CircleShape,
                         modifier = Modifier
                             .weight(1f)
-                            .height(52.dp),
+                            .height(52.dp)
+                            .springPress(watchSrc, 0.95f),
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
@@ -212,11 +224,28 @@ fun DetailScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    FilledTonalIconButton(onClick = onToggleSave, modifier = Modifier.size(52.dp)) {
-                        Icon(
-                            imageVector = if (isSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                            contentDescription = if (isSaved) "Remove from library" else "Save",
-                        )
+                    val saveSrc = remember { MutableInteractionSource() }
+                    FilledTonalIconButton(
+                        onClick = onToggleSave,
+                        interactionSource = saveSrc,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .springPress(saveSrc, 0.9f),
+                    ) {
+                        AnimatedContent(
+                            targetState = isSaved,
+                            transitionSpec = {
+                                (scaleIn(initialScale = 0.7f) + fadeIn())
+                                    .togetherWith(scaleOut(targetScale = 0.7f) + fadeOut())
+                            },
+                            label = "bookmark-morph",
+                        ) { savedState ->
+                            Icon(
+                                imageVector = if (savedState) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                contentDescription = if (savedState) "Remove from library" else "Save",
+                                tint = if (savedState) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -256,6 +285,7 @@ fun DetailScreen(
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
@@ -303,6 +333,7 @@ fun DetailScreen(
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
