@@ -2,12 +2,17 @@ package com.kuroflow.anime.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColor
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -57,10 +62,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.kuroflow.anime.core.NativeCore
 import com.kuroflow.anime.data.AnimeItem
 import com.kuroflow.anime.data.CustomEndpoint
@@ -68,6 +75,7 @@ import com.kuroflow.anime.data.DownloadItem
 import com.kuroflow.anime.data.WatchRecord
 import com.kuroflow.anime.ui.components.StaggeredEntrance
 import com.kuroflow.anime.ui.components.ThemeMakerPanel
+import com.kuroflow.anime.ui.components.springClickable
 import java.util.UUID
 
 @Composable
@@ -75,175 +83,304 @@ fun LibraryScreen(
     saved: List<AnimeItem>,
     history: List<WatchRecord>,
     downloads: List<DownloadItem>,
+    historyArtworkById: Map<Long, String?> = emptyMap(),
     onSelectAnime: (AnimeItem) -> Unit,
     onResumeHistory: (WatchRecord) -> Unit,
     onPlayDownload: (DownloadItem) -> Unit,
     onRemoveDownload: (DownloadItem) -> Unit,
 ) {
-    var filter by remember { mutableStateOf("saved") }
+    var filter by remember { mutableStateOf("history") }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 12.dp),
     ) {
-        item {
+        Column(
+            modifier = Modifier.padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text("Library", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-        }
-        item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(
-                    "saved" to "Saved (${saved.size})",
                     "history" to "History (${history.size})",
+                    "saved" to "Saved (${saved.size})",
                     "downloads" to "Downloads (${downloads.size})",
                 ).forEach { (key, label) ->
                     FilterChip(
                         selected = filter == key,
                         onClick = { filter = key },
                         label = { Text(label) },
+                        shape = RoundedCornerShape(99.dp),
                     )
                 }
             }
         }
-        if (filter == "downloads") {
-            if (downloads.isEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "Tap the download icon next to any episode to save it for offline viewing.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(20.dp),
-                        )
-                    }
-                }
-            } else {
-                itemsIndexed(downloads, key = { _, d -> "dl-${d.animeId}-${d.episodeNumber}" }) { _, dl ->
-                    val isCompleted = dl.state == "Completed" && !dl.localPath.isNullOrBlank()
-                    val isFailed = dl.state == "Failed"
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (isCompleted) Modifier.clickable { onPlayDownload(dl) } else Modifier),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
+
+        Spacer(Modifier.height(10.dp))
+
+        AnimatedContent(
+            targetState = filter,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+            label = "library-tab",
+            modifier = Modifier.fillMaxSize(),
+        ) { activeTab ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 136.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (activeTab) {
+                    "downloads" -> {
+                        if (downloads.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
                                     Text(
-                                        dl.animeTitle,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        text = "Tap the download icon next to any episode to save it for offline viewing.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(20.dp),
                                     )
-                                    Text(
-                                        text = when {
-                                            isCompleted -> "Ep ${dl.episodeNumber} · ${dl.episodeTitle} · Ready offline"
-                                            isFailed -> "Ep ${dl.episodeNumber} · Failed${dl.errorMessage?.let { " · $it" } ?: ""}"
-                                            dl.state == "Downloading" -> "Ep ${dl.episodeNumber} · Downloading ${(dl.progress * 100).toInt()}%"
-                                            else -> "Ep ${dl.episodeNumber} · ${dl.state}..."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = when {
-                                            isCompleted -> MaterialTheme.colorScheme.primary
-                                            isFailed -> MaterialTheme.colorScheme.error
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (isCompleted) {
-                                        IconButton(onClick = { onPlayDownload(dl) }) {
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play offline", tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                    }
-                                    IconButton(onClick = { onRemoveDownload(dl) }) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove download")
-                                    }
                                 }
                             }
-                            if (!isCompleted && !isFailed) {
-                                if (dl.state == "Resolving") {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                } else {
-                                    LinearProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
-                                }
-                            } else if (isCompleted) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Rounded.OfflinePin, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
-                                    Text("Tap to play offline", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        } else {
+                            itemsIndexed(downloads, key = { _, d -> "dl-${d.animeId}-${d.episodeNumber}" }) { idx, dl ->
+                                val isCompleted = dl.state == "Completed" && !dl.localPath.isNullOrBlank()
+                                val isFailed = dl.state == "Failed"
+                                StaggeredEntrance(index = idx) {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(if (isCompleted) Modifier.springClickable(pressedScale = 0.97f) { onPlayDownload(dl) } else Modifier),
+                                    ) {
+                                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Text(
+                                                            dl.animeTitle,
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false),
+                                                        )
+                                                        Surface(
+                                                            shape = RoundedCornerShape(99.dp),
+                                                            color = when {
+                                                                isCompleted -> MaterialTheme.colorScheme.primaryContainer
+                                                                isFailed -> MaterialTheme.colorScheme.errorContainer
+                                                                else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                                            },
+                                                        ) {
+                                                            Text(
+                                                                text = when {
+                                                                    isCompleted -> "READY"
+                                                                    isFailed -> "FAILED"
+                                                                    dl.state == "Downloading" -> "${(dl.progress * 100).toInt()}%"
+                                                                    else -> dl.state.uppercase()
+                                                                },
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = when {
+                                                                    isCompleted -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                                    isFailed -> MaterialTheme.colorScheme.onErrorContainer
+                                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                                },
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = when {
+                                                            isCompleted -> "Ep ${dl.episodeNumber} · ${dl.episodeTitle}"
+                                                            isFailed -> "Ep ${dl.episodeNumber}${dl.errorMessage?.let { " · $it" } ?: ""}"
+                                                            else -> "Ep ${dl.episodeNumber} · ${dl.episodeTitle}"
+                                                        },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    if (isCompleted) {
+                                                        IconButton(onClick = { onPlayDownload(dl) }) {
+                                                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play offline", tint = MaterialTheme.colorScheme.primary)
+                                                        }
+                                                    }
+                                                    IconButton(onClick = { onRemoveDownload(dl) }) {
+                                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove download")
+                                                    }
+                                                }
+                                            }
+                                            if (!isCompleted && !isFailed) {
+                                                if (dl.state == "Resolving") {
+                                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                                } else {
+                                                    LinearProgressIndicator(progress = { dl.progress }, modifier = Modifier.fillMaxWidth())
+                                                }
+                                            } else if (isCompleted) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Icon(Icons.Rounded.OfflinePin, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                                    Text("Tap to play offline", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
-        } else if (filter == "saved") {
-            if (saved.isEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "Bookmark any anime from its Detail screen to keep it here offline.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(20.dp),
-                        )
-                    }
-                }
-            } else {
-                itemsIndexed(saved, key = { _, a -> "saved-${a.id}" }) { idx, anime ->
-                    StaggeredEntrance(index = idx) {
-                        AnimeListRow(anime = anime, onClick = { onSelectAnime(anime) })
-                    }
-                }
-            }
-        } else {
-            if (history.isEmpty()) {
-                item {
-                    Text(
-                        text = "Episodes you play appear here automatically.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            } else {
-                itemsIndexed(history, key = { _, r -> "hist-${r.animeId}" }) { _, r ->
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { onResumeHistory(r) },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(r.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "Episode ${r.episodeNumber} · ${(r.progress * 100).toInt()}% watched",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+
+                    "saved" -> {
+                        if (saved.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Bookmark any anime from its Detail screen to keep it here offline.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(20.dp),
+                                    )
+                                }
                             }
-                            Text("Resume", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        } else {
+                            itemsIndexed(saved, key = { _, a -> "saved-${a.id}" }) { idx, anime ->
+                                StaggeredEntrance(index = idx) {
+                                    AnimeListRow(anime = anime, onClick = { onSelectAnime(anime) })
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        if (history.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "Episodes you play appear here automatically with thumbnails and progress.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(20.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            itemsIndexed(history, key = { _, r -> "hist-${r.animeId}" }) { idx, r ->
+                                val pct = (r.progress * 100f).toInt().coerceIn(0, 100)
+                                val remainingMin = if (r.durationMs > r.positionMs && r.durationMs > 0L) {
+                                    ((r.durationMs - r.positionMs) / 60_000L).toInt().coerceAtLeast(1)
+                                } else null
+                                val art = historyArtworkById[r.animeId] ?: r.coverUrl
+                                StaggeredEntrance(index = idx) {
+                                    Surface(
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .springClickable(pressedScale = 0.97f) { onResumeHistory(r) },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(112.dp)
+                                                    .height(64.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                            ) {
+                                                AsyncImage(
+                                                    model = art,
+                                                    contentDescription = r.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .background(
+                                                            Brush.verticalGradient(
+                                                                0.3f to Color.Transparent,
+                                                                1f to Color.Black.copy(alpha = 0.72f),
+                                                            )
+                                                        ),
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Color.Black.copy(alpha = 0.74f),
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .padding(5.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "EP ${r.episodeNumber}",
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Text(
+                                                    r.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        pct >= 90 -> "Episode finished"
+                                                        remainingMin != null -> "$pct% watched · $remainingMin min left"
+                                                        else -> "$pct% watched"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                                LinearProgressIndicator(
+                                                    progress = { r.progress.coerceIn(0f, 1f) },
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(3.5.dp)
+                                                        .clip(RoundedCornerShape(99.dp)),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -620,7 +757,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("App Updates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Text(
-                            updateStatusText.ifBlank { "v1.4.0 · GitHub Releases" },
+                            updateStatusText.ifBlank { "v1.5.0 · GitHub Releases" },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

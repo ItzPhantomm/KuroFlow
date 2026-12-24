@@ -3,6 +3,7 @@ package com.kuroflow.anime.ui.screens
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,6 +89,7 @@ fun HomeScreen(
 ) {
     val reducedMotion = rememberReducedMotion()
     val pagerScope = rememberCoroutineScope()
+    val recRowState = rememberLazyListState()
     val historyById = remember(history) { history.associateBy { it.animeId } }
     val catalogById = remember(items, discoverItems) { (items + discoverItems).associateBy { it.id } }
     val heroItems = remember(recommendations, items) {
@@ -300,13 +304,31 @@ fun HomeScreen(
                                 onAction = onOpenRecommended,
                             )
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                state = recRowState,
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 itemsIndexed(railRecs, key = { _, r -> "home-rec-${r.anime.id}" }) { idx, rec ->
+                                    // Smooth 3D center-highlight as the user scrolls
+                                    val focusFraction by remember(recRowState, idx, reducedMotion) {
+                                        derivedStateOf {
+                                            if (reducedMotion) 0f
+                                            else {
+                                                val info = recRowState.layoutInfo
+                                                val itemInfo = info.visibleItemsInfo.firstOrNull { it.index == idx }
+                                                    ?: return@derivedStateOf 0f
+                                                val viewportCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                                                val itemCenter = itemInfo.offset + (itemInfo.size / 2f)
+                                                val dist = (viewportCenter - itemCenter).absoluteValue
+                                                val maxDist = (itemInfo.size * 1.15f).coerceAtLeast(1f)
+                                                (1f - (dist / maxDist)).coerceIn(0f, 1f)
+                                            }
+                                        }
+                                    }
                                     StaggeredEntrance(index = idx) {
                                         RecommendedMiniCard(
                                             rec = rec,
+                                            focusFraction = focusFraction,
                                             onClick = { onSelectAnime(rec.anime) },
                                         )
                                     }
@@ -542,18 +564,28 @@ private fun ContinueCard(
     onClick: () -> Unit,
 ) {
     val pct = (record.progress * 100f).toInt().coerceIn(0, 100)
+    val remainingMin = if (record.durationMs > record.positionMs && record.durationMs > 0L) {
+        ((record.durationMs - record.positionMs) / 60_000L).toInt().coerceAtLeast(1)
+    } else null
+    val statusText = when {
+        pct >= 90 -> "Episode finished"
+        remainingMin != null -> "$remainingMin min left · $pct%"
+        else -> "$pct% watched"
+    }
+
     Surface(
         modifier = Modifier
-            .width(228.dp)
-            .springClickable(pressedScale = 0.97f, onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
+            .width(244.dp)
+            .springClickable(pressedScale = 0.96f, onClick = onClick),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.22f)),
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(128.dp)
+                    .height(136.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             ) {
                 AsyncImage(
@@ -567,40 +599,42 @@ private fun ContinueCard(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0.4f to Color.Transparent,
-                                1f to Color.Black.copy(alpha = 0.72f),
+                                0f to Color.Black.copy(alpha = 0.16f),
+                                0.5f to Color.Transparent,
+                                1f to Color.Black.copy(alpha = 0.80f),
                             )
                         ),
                 )
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.68f),
+                    color = Color.Black.copy(alpha = 0.72f),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(8.dp),
+                        .padding(10.dp),
                 ) {
                     Text(
                         text = "Ep ${record.episodeNumber}",
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                     )
                 }
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                    color = MaterialTheme.colorScheme.primary,
+                    shadowElevation = 4.dp,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .size(28.dp),
+                        .padding(10.dp)
+                        .size(32.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Rounded.PlayArrow,
                             contentDescription = "Resume",
                             tint = Color.White,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
@@ -611,23 +645,24 @@ private fun ContinueCard(
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.5.dp),
+                    .height(4.dp),
             )
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = record.title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (pct >= 90) "Episode finished" else "$pct% watched",
+                    text = statusText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                    fontWeight = FontWeight.Medium,
                 )
             }
         }
@@ -637,56 +672,72 @@ private fun ContinueCard(
 @Composable
 private fun RecommendedMiniCard(
     rec: RecommendedAnime,
+    focusFraction: Float = 0f,
     onClick: () -> Unit,
 ) {
     val anime = rec.anime
+    val scale = 1f + (focusFraction * 0.075f)
+    val liftY = -(focusFraction * 6f)
+    val alpha = 0.84f + (focusFraction * 0.16f)
     Column(
         modifier = Modifier
-            .width(142.dp)
-            .springClickable(pressedScale = 0.97f, onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .width(148.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationY = liftY
+                this.alpha = alpha
+            }
+            .springClickable(pressedScale = 0.96f, onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Box(
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = (2f + focusFraction * 10f).dp,
+            border = if (focusFraction > 0.45f) {
+                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = focusFraction * 0.7f))
+            } else null,
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.68f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                .aspectRatio(0.68f),
         ) {
-            AsyncImage(
-                model = anime.coverUrl,
-                contentDescription = anime.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(7.dp),
-            ) {
-                Text(
-                    text = "${rec.matchScore}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            Box(modifier = Modifier.fillMaxSize()) {
+                AsyncImage(
+                    model = anime.coverUrl,
+                    contentDescription = anime.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
                 )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp),
+                ) {
+                    Text(
+                        text = "${rec.matchScore}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = anime.title,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (focusFraction > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = rec.reason,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (focusFraction > 0.5f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

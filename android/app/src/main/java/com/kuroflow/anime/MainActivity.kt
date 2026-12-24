@@ -254,9 +254,32 @@ private fun KuroFlowApp() {
         RecommendationEngine.recommend(combined, history, saved, limit = 24)
     }
 
+    fun resumeFromHistory(rec: WatchRecord) {
+        scope.launch {
+            val match = trending.firstOrNull { it.id == rec.animeId }
+                ?: discoverItems.firstOrNull { it.id == rec.animeId }
+                ?: saved.firstOrNull { it.id == rec.animeId }
+                ?: withContext(Dispatchers.IO) { repository.getAnimeById(rec.animeId) }
+            if (match != null) {
+                activeDetail = match
+                val startPos = if (rec.progress >= 0.9f) 0L else rec.positionMs
+                val epNum = if (rec.progress >= 0.9f && (match.episodesTotal == null || rec.episodeNumber < match.episodesTotal)) {
+                    rec.episodeNumber + 1
+                } else rec.episodeNumber
+                resolveAndPlay(
+                    match,
+                    EpisodeInfo(epNum, "Episode $epNum", match.bannerUrl, "", null),
+                    startMs = startPos,
+                )
+            } else {
+                Toast.makeText(context, "Could not load ${rec.title}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         refreshHome()
-        AppUpdater.fetchLatestRelease("1.4.0", onlyIfNewer = true).onSuccess { rel ->
+        AppUpdater.fetchLatestRelease("1.5.0", onlyIfNewer = true).onSuccess { rel ->
             if (rel != null) {
                 pendingIsNewer = true
                 updateDownloadState = UpdateDownloadState()
@@ -341,14 +364,7 @@ private fun KuroFlowApp() {
                                     activeDetail = anime
                                     resolveAndPlay(anime, EpisodeInfo(epNum, "Episode $epNum", anime.bannerUrl, "", null), startMs = startMs)
                                 },
-                                onOpenHistory = { rec ->
-                                    val match = trending.firstOrNull { it.id == rec.animeId }
-                                        ?: saved.firstOrNull { it.id == rec.animeId }
-                                    if (match != null) {
-                                        activeDetail = match
-                                        resolveAndPlay(match, EpisodeInfo(rec.episodeNumber, "Episode ${rec.episodeNumber}", match.bannerUrl, "", null), startMs = rec.positionMs)
-                                    }
-                                },
+                                onOpenHistory = { rec -> resumeFromHistory(rec) },
                                 onOpenRecommended = { showRecommended = true },
                             )
 
@@ -366,15 +382,11 @@ private fun KuroFlowApp() {
                                 saved = saved,
                                 history = history,
                                 downloads = downloads,
-                                onSelectAnime = { activeDetail = it },
-                                onResumeHistory = { rec ->
-                                    val match = trending.firstOrNull { it.id == rec.animeId }
-                                        ?: saved.firstOrNull { it.id == rec.animeId }
-                                    if (match != null) {
-                                        activeDetail = match
-                                        resolveAndPlay(match, EpisodeInfo(rec.episodeNumber, "Episode ${rec.episodeNumber}", match.coverUrl, "", null), startMs = rec.positionMs)
-                                    }
+                                historyArtworkById = remember(trending, discoverItems, saved) {
+                                    (trending + discoverItems + saved).associate { it.id to (it.bannerUrl ?: it.coverUrl) }
                                 },
+                                onSelectAnime = { activeDetail = it },
+                                onResumeHistory = { rec -> resumeFromHistory(rec) },
                                 onPlayDownload = { dl ->
                                     val path = dl.localPath ?: return@LibraryScreen
                                     val match = trending.firstOrNull { it.id == dl.animeId }
@@ -464,16 +476,16 @@ private fun KuroFlowApp() {
                                 onCheckUpdate = {
                                     updateStatusText = "Checking GitHub Releases..."
                                     scope.launch {
-                                        AppUpdater.fetchLatestRelease("1.4.0", onlyIfNewer = false)
+                                        AppUpdater.fetchLatestRelease("1.5.0", onlyIfNewer = false)
                                             .onSuccess { rel ->
                                                 if (rel != null) {
-                                                    val newer = AppUpdater.isNewerVersion(rel.versionName, "1.4.0")
+                                                    val newer = AppUpdater.isNewerVersion(rel.versionName, "1.5.0")
                                                     pendingIsNewer = newer
                                                     updateDownloadState = UpdateDownloadState()
                                                     pendingUpdate = rel
-                                                    updateStatusText = if (newer) "Update available: ${rel.tagName}" else "Up to date (v1.4.0)"
+                                                    updateStatusText = if (newer) "Update available: ${rel.tagName}" else "Up to date (v1.5.0)"
                                                 } else {
-                                                    updateStatusText = "Up to date (v1.4.0)"
+                                                    updateStatusText = "Up to date (v1.5.0)"
                                                 }
                                             }
                                             .onFailure { err ->
@@ -843,14 +855,28 @@ private fun KuroFlowApp() {
                 }
             }
 
-            // Resolve failure retry dialog
+            // Resolve failure retry dialog (honest audio availability messaging)
             resolveFailed?.let { (anime, ep, mode) ->
                 val otherMode = if (mode == AudioMode.SUB) AudioMode.DUB else AudioMode.SUB
                 AlertDialog(
                     onDismissRequest = { resolveFailed = null },
-                    title = { Text("Stream unavailable") },
+                    title = {
+                        Text(
+                            when (mode) {
+                                AudioMode.DUB -> "English Dub unavailable"
+                                AudioMode.HINDI -> "Hindi Dub unavailable"
+                                AudioMode.SUB -> "Stream unavailable"
+                            }
+                        )
+                    },
                     text = {
-                        Text("Could not resolve ${mode.label} across configured providers for ${anime.title} Ep ${ep.number}. Try ${otherMode.label} or retry.")
+                        Text(
+                            when (mode) {
+                                AudioMode.DUB -> "English Dub isn't available yet for ${anime.title} Ep ${ep.number}. Switch to Sub (with English captions) or retry."
+                                AudioMode.HINDI -> "Hindi Dub isn't available yet for ${anime.title} Ep ${ep.number} on current sources. Switch to Sub or add a Hindi custom endpoint in Settings."
+                                AudioMode.SUB -> "Could not resolve ${anime.title} Ep ${ep.number} across configured sources right now. Try ${otherMode.label} or retry."
+                            }
+                        )
                     },
                     confirmButton = {
                         TextButton(onClick = {
@@ -870,7 +896,7 @@ private fun KuroFlowApp() {
             // LazyFlow 1:1 Update & Changelog Viewer Dialog with in-app APK install
             pendingUpdate?.let { rel ->
                 UpdateDialog(
-                    currentVersion = "1.4.0",
+                    currentVersion = "1.5.0",
                     release = rel,
                     isUpdateAvailable = pendingIsNewer,
                     downloadState = updateDownloadState,

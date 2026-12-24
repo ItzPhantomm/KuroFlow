@@ -383,20 +383,37 @@ class AnimeRepository(
         audioMode: AudioMode,
         startPosMs: Long,
     ): PlaybackRequest? = runCatching {
-        val q = URLEncoder.encode(anime.title, "UTF-8")
-        val searchRoot = JSONObject(getString("$base/api/search?q=$q"))
-        if (!searchRoot.optBoolean("ok", false)) return@runCatching null
-        val results = searchRoot.optJSONObject("data")?.optJSONArray("results") ?: return@runCatching null
-        if (results.length() == 0) return@runCatching null
+        val queries = buildList {
+            add(anime.title)
+            val stripped = anime.title
+                .replace(Regex("\\s*[:\\-]\\s+.*$"), "")
+                .replace(Regex("\\s*(Season\\s*\\d+|\\d+(st|nd|rd|th)\\s*Season|Part\\s*\\d+)$", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (stripped.length >= 3 && stripped != anime.title) add(stripped)
+            anime.titleNative?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }.distinct()
 
-        val bestIdx = pickBestMatch(anime.title, results) { obj ->
-            val en = obj.optString("title")
-            val jp = obj.optString("titleJp")
-            if (jp.isNotBlank() && levenshtein(normalizeTitle(anime.title), normalizeTitle(jp)) <
-                levenshtein(normalizeTitle(anime.title), normalizeTitle(en))
-            ) jp else en
+        var slug = ""
+        for (rawQ in queries) {
+            val q = URLEncoder.encode(rawQ, "UTF-8")
+            val searchRoot = runCatching { JSONObject(getString("$base/api/search?q=$q")) }.getOrNull() ?: continue
+            if (!searchRoot.optBoolean("ok", false)) continue
+            val results = searchRoot.optJSONObject("data")?.optJSONArray("results") ?: continue
+            if (results.length() == 0) continue
+
+            val bestIdx = pickBestMatch(anime.title, results) { obj ->
+                val en = obj.optString("title")
+                val jp = obj.optString("titleJp")
+                if (jp.isNotBlank() && levenshtein(normalizeTitle(anime.title), normalizeTitle(jp)) <
+                    levenshtein(normalizeTitle(anime.title), normalizeTitle(en))
+                ) jp else en
+            }
+            val candidate = results.getJSONObject(bestIdx).optString("slug")
+            if (candidate.isNotBlank()) {
+                slug = candidate
+                break
+            }
         }
-        val slug = results.getJSONObject(bestIdx).optString("slug")
         if (slug.isBlank()) return@runCatching null
 
         val streamUrlApi = "$base/api/stream?slug=${URLEncoder.encode(slug, "UTF-8")}&episode=${episode.number}&type=${audioMode.key}"
@@ -649,6 +666,7 @@ class AnimeRepository(
     }.getOrNull()
 
     fun getCachedAnime(): List<AnimeItem> = db.getCachedAnime()
+    fun getAnimeById(id: Long): AnimeItem? = db.getAnimeById(id)
     fun searchLocal(query: String): List<AnimeItem> = db.searchLocal(query)
     fun getWatchHistory(): List<WatchRecord> = db.getWatchHistory()
     fun saveWatchProgress(anime: AnimeItem, episode: Int, posMs: Long, durMs: Long) =

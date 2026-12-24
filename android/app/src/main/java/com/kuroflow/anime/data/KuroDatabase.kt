@@ -137,6 +137,12 @@ class KuroDatabase(context: Context) : SQLiteOpenHelper(context, "kuroflow.db", 
         return out
     }
 
+    fun getAnimeById(id: Long): AnimeItem? =
+        readableDatabase.rawQuery(
+            "SELECT * FROM anime WHERE id = ? LIMIT 1",
+            arrayOf(id.toString()),
+        ).use { c -> if (c.moveToFirst()) c.toAnimeItem() else null }
+
     fun searchLocal(query: String): List<AnimeItem> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
