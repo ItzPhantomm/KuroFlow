@@ -1,8 +1,13 @@
 package com.kuroflow.anime.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -170,29 +175,82 @@ fun HomeScreen(
             }
         }
 
-        // Loading skeletons (matched to compact hero height)
+        // Loading skeletons (immersive post-boot transition with Stream Aperture loader)
         if (isLoading && items.isEmpty()) {
+            item(key = "loading-status") {
+                StaggeredEntrance(index = 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        com.kuroflow.anime.ui.components.LoadingArrowIndicator(
+                            sizeDp = 18.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Curating your anime feed…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             item(key = "skeleton-hero") {
-                ShimmerBox(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(292.dp)
-                        .padding(horizontal = 20.dp),
-                    cornerRadius = 28.dp,
-                )
+                StaggeredEntrance(index = 1) {
+                    ShimmerBox(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(292.dp)
+                            .padding(horizontal = 20.dp),
+                        cornerRadius = 28.dp,
+                    )
+                }
+            }
+            item(key = "skeleton-row-title") {
+                StaggeredEntrance(index = 2) {
+                    ShimmerBox(
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .width(156.dp)
+                            .height(20.dp),
+                        cornerRadius = 8.dp,
+                    )
+                }
             }
             item(key = "skeleton-row") {
-                Row(
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    repeat(3) {
-                        ShimmerBox(
-                            modifier = Modifier
-                                .width(142.dp)
-                                .height(206.dp),
-                            cornerRadius = 20.dp,
-                        )
+                StaggeredEntrance(index = 3) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        repeat(3) {
+                            ShimmerBox(
+                                modifier = Modifier
+                                    .width(142.dp)
+                                    .height(206.dp),
+                                cornerRadius = 20.dp,
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "skeleton-list") {
+                StaggeredEntrance(index = 4) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        repeat(2) {
+                            ShimmerBox(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(104.dp),
+                                cornerRadius = 20.dp,
+                            )
+                        }
                     }
                 }
             }

@@ -279,7 +279,7 @@ private fun KuroFlowApp() {
 
     LaunchedEffect(Unit) {
         refreshHome()
-        AppUpdater.fetchLatestRelease("1.5.0", onlyIfNewer = true).onSuccess { rel ->
+        AppUpdater.fetchLatestRelease("1.5.1", onlyIfNewer = true).onSuccess { rel ->
             if (rel != null) {
                 pendingIsNewer = true
                 updateDownloadState = UpdateDownloadState()
@@ -476,16 +476,16 @@ private fun KuroFlowApp() {
                                 onCheckUpdate = {
                                     updateStatusText = "Checking GitHub Releases..."
                                     scope.launch {
-                                        AppUpdater.fetchLatestRelease("1.5.0", onlyIfNewer = false)
+                                        AppUpdater.fetchLatestRelease("1.5.1", onlyIfNewer = false)
                                             .onSuccess { rel ->
                                                 if (rel != null) {
-                                                    val newer = AppUpdater.isNewerVersion(rel.versionName, "1.5.0")
+                                                    val newer = AppUpdater.isNewerVersion(rel.versionName, "1.5.1")
                                                     pendingIsNewer = newer
                                                     updateDownloadState = UpdateDownloadState()
                                                     pendingUpdate = rel
-                                                    updateStatusText = if (newer) "Update available: ${rel.tagName}" else "Up to date (v1.5.0)"
+                                                    updateStatusText = if (newer) "Update available: ${rel.tagName}" else "Up to date (v1.5.1)"
                                                 } else {
-                                                    updateStatusText = "Up to date (v1.5.0)"
+                                                    updateStatusText = "Up to date (v1.5.1)"
                                                 }
                                             }
                                             .onFailure { err ->
@@ -896,7 +896,7 @@ private fun KuroFlowApp() {
             // LazyFlow 1:1 Update & Changelog Viewer Dialog with in-app APK install
             pendingUpdate?.let { rel ->
                 UpdateDialog(
-                    currentVersion = "1.5.0",
+                    currentVersion = "1.5.1",
                     release = rel,
                     isUpdateAvailable = pendingIsNewer,
                     downloadState = updateDownloadState,

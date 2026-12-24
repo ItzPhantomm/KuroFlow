@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.util.Rational
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -204,15 +205,29 @@ fun PlayerScreen(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
 
-    // Enter immersive landscape cleanly and restore on exit
+    // Enter immersive edge-to-edge landscape (including cutout area) and restore on exit
     DisposableEffect(activity) {
         val originalOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val originalCutout = activity?.window?.attributes?.layoutInDisplayCutoutMode
+            ?: WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        activity?.window?.let { win ->
+            val lp = win.attributes
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            win.attributes = lp
+            win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         val controller = activity?.window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
             controller?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.window?.let { win ->
+                val lp = win.attributes
+                lp.layoutInDisplayCutoutMode = originalCutout
+                win.attributes = lp
+                win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
             activity?.requestedOrientation = originalOrientation
         }
     }
@@ -220,7 +235,13 @@ fun PlayerScreen(
     var retryToken by remember { mutableIntStateOf(0) }
 
     val playerPair = remember(request.streamUrl, request.captions, retryToken) {
-        val localTrackSelector = DefaultTrackSelector(context)
+        val localTrackSelector = DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setForceHighestSupportedBitrate(true)
+                .build()
+        }
         val httpFactory = DefaultHttpDataSource.Factory().apply {
             setAllowCrossProtocolRedirects(true)
             setConnectTimeoutMs(15_000)
@@ -285,7 +306,7 @@ fun PlayerScreen(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var speedIndex by remember { mutableIntStateOf(2) } // 1.0x
-    var resizeIndex by remember { mutableIntStateOf(0) }
+    var resizeIndex by remember { mutableIntStateOf(1) } // Zoom (edge-to-edge fill without stretching/quality loss)
     var seekSide by remember { mutableStateOf<String?>(null) } // "back" | "fwd"
     var hudLabel by remember { mutableStateOf<String?>(null) }
     var hudKind by remember { mutableStateOf("vol") }
@@ -376,6 +397,10 @@ fun PlayerScreen(
                     it.label.filter(Char::isDigit).toIntOrNull() ?: 0
                 }
                 captionTracks = subs.distinctBy { it.label }
+                if (selectedQuality == "Auto" && videoTracks.isNotEmpty()) {
+                    // Display highest active stream resolution (e.g., Auto (1080p))
+                    selectedQuality = "Auto (${videoTracks.first().label})"
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -1016,10 +1041,12 @@ fun PlayerScreen(
                                 }
 
                                 "quality" -> {
-                                    SettingsOptionRow("Auto", selectedQuality == "Auto") {
-                                        selectedQuality = "Auto"
+                                    SettingsOptionRow("Auto", selectedQuality.startsWith("Auto")) {
+                                        selectedQuality = if (videoTracks.isNotEmpty()) "Auto (${videoTracks.first().label})" else "Auto"
                                         trackSelector.parameters = trackSelector.buildUponParameters()
-                                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO).build()
+                                            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                            .setForceHighestSupportedBitrate(true)
+                                            .build()
                                         settingsPage = "main"
                                     }
                                     videoTracks.forEach { opt ->
